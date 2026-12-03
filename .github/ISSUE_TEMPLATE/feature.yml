@@ -14,6 +14,7 @@ body:
       label: Target Module
       description: Which existing tool or area does this improvement apply to?
       options:
+        - Wrapped
         - Charts
         - Match
         - Lyrics

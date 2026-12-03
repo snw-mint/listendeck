@@ -14,6 +14,7 @@ body:
       label: Affected Module
       description: Which part of listendeck is experiencing the issue?
       options:
+        - Wrapped
         - Charts
         - Match
         - Lyrics
