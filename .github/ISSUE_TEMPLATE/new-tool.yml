@@ -1,7 +1,7 @@
 name: New Tool Proposal
 description: Propose a new minimalist utility module for the listendeck suite
 title: "[Tool]: "
-labels: ["enhancement", "new-tool"]
+labels: ["new-tool"]
 body:
   - type: markdown
     attributes:

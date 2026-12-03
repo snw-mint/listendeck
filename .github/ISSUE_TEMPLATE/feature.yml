@@ -1,7 +1,7 @@
 name: Feature Request
 description: Suggest an improvement, new card style, or customization option for an existing tool
 title: "[Feature]: "
-labels: ["enhancement"]
+labels: ["feature"]
 body:
   - type: markdown
     attributes:
