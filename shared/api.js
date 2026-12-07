@@ -233,3 +233,15 @@ export const deezer = {
     return requestDeezer(`/artist/${encodeURIComponent(id)}`);
   },
 };
+
+export function stripParentheses(title) {
+  const raw = String(title || "").trim();
+  let stripped = raw;
+  let prev;
+  do {
+    prev = stripped;
+    stripped = stripped.replace(/\s*\([^()]*\)\s*/g, " ");
+  } while (stripped !== prev);
+  stripped = stripped.replace(/\s+/g, " ").trim();
+  return stripped || raw;
+}

@@ -1,5 +1,5 @@
 import { EVENTS, trackEvent } from "../shared/analytics.js";
-import { deezer, lrclib } from "../shared/api.js";
+import { deezer, lrclib, stripParentheses } from "../shared/api.js";
 import { exportNodeAsPng, startEstimatedProgress } from "../shared/export.js";
 import { getCache, setCache, CACHE_TTL_CURRENT, CACHE_TTL_CLOSED } from "../shared/storage.js";
 
@@ -413,6 +413,7 @@ function initLandingPage() {
       customColor: null,
       service: "none",
       bilingual: true,
+      cleanTitle: false,
       step: "select",
     });
     const params = new URLSearchParams({
@@ -580,6 +581,7 @@ function initResultPage() {
   const swatchAuto = document.getElementById("swatch-auto");
   const customColorInput = document.getElementById("ctrl-custom-color");
   const resetColorBtn = document.getElementById("btn-reset-color");
+  const cleanTitleToggle = document.getElementById("ctrl-clean-title");
   const bilingualRow = document.getElementById("ctrl-bilingual-row");
   const bilingualToggle = document.getElementById("ctrl-bilingual");
   const downloadBtn = document.getElementById("btn-download-lyrics");
@@ -600,6 +602,7 @@ function initResultPage() {
     customColor: null,
     service: "none",
     bilingual: true,
+    cleanTitle: false,
     coverDataUrl: "",
   };
 
@@ -616,6 +619,7 @@ function initResultPage() {
       customColor: state.customColor,
       service: state.service,
       bilingual: state.bilingual,
+      cleanTitle: state.cleanTitle,
       step: state.step,
     });
   };
@@ -690,6 +694,7 @@ function initResultPage() {
     }
 
     const coverSrc = state.coverDataUrl || state.track?.coverHq || state.track?.cover || "/logo.svg";
+    const displayTitle = state.cleanTitle ? stripParentheses(state.track?.title || "") : state.track?.title || "";
     const serviceLogoSvg = getServiceLogoSvg(state.service);
     const isStory = format === "story";
     const logoColor = isStory ? "rgba(255, 255, 255, 0.9)" : textColor;
@@ -713,7 +718,7 @@ function initResultPage() {
           <div class="lyrics-card-header lyrics-card-solid-header" style="border-bottom-color: ${dividerColor};">
             <img src="${escapeHtml(coverSrc)}" alt="Cover" class="lyrics-card-thumb" crossorigin="anonymous" draggable="false" />
             <div class="lyrics-card-meta">
-              <span class="lyrics-card-title" style="color: ${textColor};">${escapeHtml(state.track?.title || "")}</span>
+              <span class="lyrics-card-title" style="color: ${textColor};">${escapeHtml(displayTitle)}</span>
               <span class="lyrics-card-artist" style="color: ${mutedTextColor};">${escapeHtml(state.track?.artist || "")}</span>
             </div>
           </div>
@@ -728,7 +733,7 @@ function initResultPage() {
           <div class="lyrics-card-header" style="position: relative; z-index: 2;">
             <img src="${escapeHtml(coverSrc)}" alt="Cover" class="lyrics-card-thumb" crossorigin="anonymous" draggable="false" />
             <div class="lyrics-card-meta">
-              <span class="lyrics-card-title" style="color: ${textColor};">${escapeHtml(state.track?.title || "")}</span>
+              <span class="lyrics-card-title" style="color: ${textColor};">${escapeHtml(displayTitle)}</span>
               <span class="lyrics-card-artist" style="color: ${mutedTextColor};">${escapeHtml(state.track?.artist || "")}</span>
             </div>
           </div>
@@ -743,7 +748,7 @@ function initResultPage() {
             <div class="lyrics-card-header" style="align-items: flex-start;">
               <img src="${escapeHtml(coverSrc)}" alt="Cover" class="lyrics-card-thumb" crossorigin="anonymous" draggable="false" />
               <div class="lyrics-card-meta">
-                <span class="lyrics-card-title" style="color: ${textColor};">${escapeHtml(state.track?.title || "")}</span>
+                <span class="lyrics-card-title" style="color: ${textColor};">${escapeHtml(displayTitle)}</span>
                 <span class="lyrics-card-artist" style="color: ${mutedTextColor};">${escapeHtml(state.track?.artist || "")}</span>
               </div>
             </div>
@@ -786,6 +791,7 @@ function initResultPage() {
 
     swatchAuto.style.setProperty("--sw", state.dominant.hex);
     resetColorBtn.hidden = !state.customColor;
+    cleanTitleToggle.checked = state.cleanTitle;
     bilingualRow.hidden = !state.isTranslated;
     bilingualToggle.checked = state.bilingual;
     ctrlService.value = state.service;
@@ -1039,6 +1045,12 @@ function initResultPage() {
     persist();
   });
 
+  cleanTitleToggle.addEventListener("change", () => {
+    state.cleanTitle = cleanTitleToggle.checked;
+    renderPreview();
+    persist();
+  });
+
   bilingualToggle.addEventListener("change", () => {
     state.bilingual = bilingualToggle.checked;
     renderPreview();
@@ -1211,6 +1223,7 @@ function initResultPage() {
       state.customColor = saved.customColor || null;
       state.service = saved.service || "none";
       state.bilingual = saved.bilingual !== false;
+      state.cleanTitle = Boolean(saved.cleanTitle);
     }
 
     langSelect.value = state.targetLang;

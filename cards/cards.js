@@ -1,6 +1,6 @@
 import { toCanvas } from "html-to-image";
 import { EVENTS, trackEvent } from "../shared/analytics.js";
-import { deezer } from "../shared/api.js";
+import { deezer, stripParentheses } from "../shared/api.js";
 import { exportNodeAsPng, startEstimatedProgress } from "../shared/export.js";
 import { getCache, setCache, CACHE_TTL_CURRENT, CACHE_TTL_CLOSED } from "../shared/storage.js";
 
@@ -829,6 +829,7 @@ function initResultPage() {
   const swatchAuto = document.getElementById("swatch-card-auto");
   const customColorInput = document.getElementById("ctrl-card-custom-color");
   const resetColorBtn = document.getElementById("btn-reset-card-color");
+  const cleanTitleToggle = document.getElementById("ctrl-clean-title");
   const downloadBtn = document.getElementById("btn-download-card");
   const downloadLabel = document.getElementById("download-card-label");
 
@@ -840,6 +841,7 @@ function initResultPage() {
     isCheckingAnimated: true,
     customColor: null,
     service: "none",
+    cleanTitle: false,
     dominant: { hex: "#2b2f3a", darkerHex: "#171a21", lightHex: "#f4f4f6" },
     coverDataUrl: "",
   };
@@ -854,6 +856,7 @@ function initResultPage() {
       mode: state.mode,
       customColor: state.customColor,
       service: state.service,
+      cleanTitle: state.cleanTitle,
     });
   };
 
@@ -872,6 +875,7 @@ function initResultPage() {
     const { cardBg, textColor, mutedTextColor } = getCardAppearance();
     const serviceLogoSvg = getServiceLogoSvg(state.service);
     const coverSrc = state.coverDataUrl || state.item?.coverHq || state.item?.cover || "/logo.svg";
+    const displayTitle = state.cleanTitle ? stripParentheses(state.item?.title || "") : state.item?.title || "";
 
     const mediaHtml =
       useVideo && state.animatedUrl
@@ -888,7 +892,7 @@ function initResultPage() {
             ${mediaHtml}
           </div>
           <div class="music-card-meta">
-            <span class="music-card-title" style="color: ${textColor};">${escapeHtml(state.item?.title || "")}</span>
+            <span class="music-card-title" style="color: ${textColor};">${escapeHtml(displayTitle)}</span>
             <span class="music-card-artist" style="color: ${mutedTextColor};">${escapeHtml(state.item?.artist || "")}</span>
           </div>
         </div>
@@ -944,6 +948,7 @@ function initResultPage() {
 
     if (swatchAuto) swatchAuto.style.setProperty("--sw", state.dominant.lightHex || "#f4f4f6");
     resetColorBtn.hidden = !state.customColor;
+    cleanTitleToggle.checked = state.cleanTitle;
     ctrlService.value = state.service;
 
     ctrlLayout.querySelectorAll(".seg-btn").forEach((b) => {
@@ -1430,6 +1435,12 @@ function initResultPage() {
     persist();
   });
 
+  cleanTitleToggle.addEventListener("change", () => {
+    state.cleanTitle = cleanTitleToggle.checked;
+    renderPreview();
+    persist();
+  });
+
   downloadBtn.addEventListener("click", async () => {
     if (!state.item) return;
     downloadBtn.disabled = true;
@@ -1560,6 +1571,7 @@ function initResultPage() {
       state.mode = saved.mode || "static";
       state.customColor = saved.customColor || null;
       state.service = saved.service || "none";
+      state.cleanTitle = Boolean(saved.cleanTitle);
     }
 
     renderPreview();
