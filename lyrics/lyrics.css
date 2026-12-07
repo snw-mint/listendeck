@@ -1,3 +1,5 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
 .lyrics-search-form {
   position: relative;
 }
@@ -625,6 +627,7 @@
   gap: 0.55rem;
   width: 100%;
   max-width: 320px;
+  font-family: 'Inter', var(--font-sans);
 }
 
 .lyrics-card-target {
@@ -641,20 +644,21 @@
   z-index: 2;
   box-sizing: border-box;
   overflow: hidden;
+  font-family: 'Inter', var(--font-sans);
 }
 
 .lyrics-card-header {
   display: flex;
   align-items: center;
-  gap: 0.85rem;
+  gap: 0.65rem;
   min-width: 0;
   text-align: left;
 }
 
 .lyrics-card-thumb {
-  width: 48px;
-  height: 48px;
-  border-radius: 8px;
+  width: 36px;
+  height: 36px;
+  border-radius: 6px;
   object-fit: cover;
   flex-shrink: 0;
 }
@@ -667,24 +671,24 @@
 }
 
 .lyrics-card-title {
-  font-size: 0.92rem;
+  font-size: 0.82rem;
   font-weight: 700;
   line-height: 1.25;
   word-break: break-word;
 }
 
 .lyrics-card-blurred .lyrics-card-title {
-  font-size: 0.88rem;
+  font-size: 0.78rem;
 }
 
 .lyrics-card-artist {
-  font-size: 0.78rem;
+  font-size: 0.7rem;
   line-height: 1.25;
   opacity: 0.75;
 }
 
 .lyrics-card-blurred .lyrics-card-artist {
-  font-size: 0.76rem;
+  font-size: 0.68rem;
 }
 
 .lyrics-card-lines {
@@ -695,13 +699,13 @@
 }
 
 .lyrics-card-line {
-  font-size: 1rem;
+  font-size: 1.1rem;
   font-weight: 700;
   line-height: 1.3;
 }
 
 .lyrics-card-line-orig {
-  font-size: 0.7rem;
+  font-size: 0.74rem;
   font-weight: 500;
   opacity: 0.65;
   display: block;
@@ -709,7 +713,7 @@
 }
 
 .lyrics-card-line-trans {
-  font-size: 1rem;
+  font-size: 1.1rem;
   font-weight: 700;
   line-height: 1.3;
   display: block;
@@ -721,11 +725,11 @@
 
 .lyrics-card-lines.lines-count-5 .lyrics-card-line,
 .lyrics-card-lines.lines-count-5 .lyrics-card-line-trans {
-  font-size: 1rem;
+  font-size: 1.08rem;
 }
 
 .lyrics-card-lines.lines-count-5 .lyrics-card-line-orig {
-  font-size: 0.7rem;
+  font-size: 0.74rem;
 }
 
 .lyrics-card-lines.lines-count-4 {
@@ -734,11 +738,11 @@
 
 .lyrics-card-lines.lines-count-4 .lyrics-card-line,
 .lyrics-card-lines.lines-count-4 .lyrics-card-line-trans {
-  font-size: 1.08rem;
+  font-size: 1.16rem;
 }
 
 .lyrics-card-lines.lines-count-4 .lyrics-card-line-orig {
-  font-size: 0.73rem;
+  font-size: 0.77rem;
 }
 
 .lyrics-card-lines.lines-count-3 {
@@ -747,11 +751,11 @@
 
 .lyrics-card-lines.lines-count-3 .lyrics-card-line,
 .lyrics-card-lines.lines-count-3 .lyrics-card-line-trans {
-  font-size: 1.16rem;
+  font-size: 1.24rem;
 }
 
 .lyrics-card-lines.lines-count-3 .lyrics-card-line-orig {
-  font-size: 0.76rem;
+  font-size: 0.8rem;
 }
 
 .lyrics-card-lines.lines-count-2 {
@@ -760,11 +764,11 @@
 
 .lyrics-card-lines.lines-count-2 .lyrics-card-line,
 .lyrics-card-lines.lines-count-2 .lyrics-card-line-trans {
-  font-size: 1.24rem;
+  font-size: 1.32rem;
 }
 
 .lyrics-card-lines.lines-count-2 .lyrics-card-line-orig {
-  font-size: 0.8rem;
+  font-size: 0.84rem;
 }
 
 .lyrics-card-lines.lines-count-1 {
@@ -773,11 +777,11 @@
 
 .lyrics-card-lines.lines-count-1 .lyrics-card-line,
 .lyrics-card-lines.lines-count-1 .lyrics-card-line-trans {
-  font-size: 1.32rem;
+  font-size: 1.42rem;
 }
 
 .lyrics-card-lines.lines-count-1 .lyrics-card-line-orig {
-  font-size: 0.84rem;
+  font-size: 0.88rem;
 }
 
 .lyrics-card-divider {
@@ -788,7 +792,7 @@
 }
 
 .lyrics-card-solid-header {
-  padding-bottom: 0.85rem;
+  padding-bottom: 0.65rem;
   border-bottom: 1px solid rgba(255, 255, 255, 0.14);
 }
 
@@ -808,9 +812,9 @@
 }
 
 .lyrics-card-blurred .lyrics-card-thumb {
-  width: 48px;
-  height: 48px;
-  border-radius: 10px;
+  width: 36px;
+  height: 36px;
+  border-radius: 7px;
 }
 
 .lyrics-card-service-logo {
@@ -869,37 +873,37 @@
 }
 
 .format-story .lyrics-card-header {
-  gap: 0.55rem;
+  gap: 0.45rem;
 }
 
 .format-story .lyrics-card-thumb {
-  width: 34px;
-  height: 34px;
-  border-radius: 5px;
+  width: 26px;
+  height: 26px;
+  border-radius: 4px;
 }
 
 .format-story .lyrics-card-blurred .lyrics-card-thumb {
-  width: 34px;
-  height: 34px;
-  border-radius: 5px;
+  width: 26px;
+  height: 26px;
+  border-radius: 4px;
 }
 
 .format-story .lyrics-card-title {
-  font-size: 0.66rem;
+  font-size: 0.58rem;
   line-height: 1.22;
 }
 
 .format-story .lyrics-card-blurred .lyrics-card-title {
-  font-size: 0.64rem;
+  font-size: 0.56rem;
 }
 
 .format-story .lyrics-card-artist {
-  font-size: 0.56rem;
+  font-size: 0.5rem;
   line-height: 1.22;
 }
 
 .format-story .lyrics-card-blurred .lyrics-card-artist {
-  font-size: 0.55rem;
+  font-size: 0.49rem;
 }
 
 .format-story .lyrics-card-lines {
@@ -907,17 +911,17 @@
 }
 
 .format-story .lyrics-card-line {
-  font-size: 0.8rem;
+  font-size: 0.86rem;
   line-height: 1.25;
 }
 
 .format-story .lyrics-card-line-orig {
-  font-size: 0.52rem;
+  font-size: 0.56rem;
   margin-bottom: 1px;
 }
 
 .format-story .lyrics-card-line-trans {
-  font-size: 0.8rem;
+  font-size: 0.86rem;
   line-height: 1.25;
 }
 
@@ -927,11 +931,11 @@
 
 .format-story .lyrics-card-lines.lines-count-5 .lyrics-card-line,
 .format-story .lyrics-card-lines.lines-count-5 .lyrics-card-line-trans {
-  font-size: 0.78rem;
+  font-size: 0.84rem;
 }
 
 .format-story .lyrics-card-lines.lines-count-5 .lyrics-card-line-orig {
-  font-size: 0.5rem;
+  font-size: 0.54rem;
 }
 
 .format-story .lyrics-card-lines.lines-count-4 {
@@ -940,11 +944,11 @@
 
 .format-story .lyrics-card-lines.lines-count-4 .lyrics-card-line,
 .format-story .lyrics-card-lines.lines-count-4 .lyrics-card-line-trans {
-  font-size: 0.83rem;
+  font-size: 0.9rem;
 }
 
 .format-story .lyrics-card-lines.lines-count-4 .lyrics-card-line-orig {
-  font-size: 0.52rem;
+  font-size: 0.56rem;
 }
 
 .format-story .lyrics-card-lines.lines-count-3 {
@@ -953,11 +957,11 @@
 
 .format-story .lyrics-card-lines.lines-count-3 .lyrics-card-line,
 .format-story .lyrics-card-lines.lines-count-3 .lyrics-card-line-trans {
-  font-size: 0.88rem;
+  font-size: 0.95rem;
 }
 
 .format-story .lyrics-card-lines.lines-count-3 .lyrics-card-line-orig {
-  font-size: 0.55rem;
+  font-size: 0.59rem;
 }
 
 .format-story .lyrics-card-lines.lines-count-2 {
@@ -966,11 +970,11 @@
 
 .format-story .lyrics-card-lines.lines-count-2 .lyrics-card-line,
 .format-story .lyrics-card-lines.lines-count-2 .lyrics-card-line-trans {
-  font-size: 0.92rem;
+  font-size: 1rem;
 }
 
 .format-story .lyrics-card-lines.lines-count-2 .lyrics-card-line-orig {
-  font-size: 0.57rem;
+  font-size: 0.61rem;
 }
 
 .format-story .lyrics-card-lines.lines-count-1 {
@@ -979,11 +983,11 @@
 
 .format-story .lyrics-card-lines.lines-count-1 .lyrics-card-line,
 .format-story .lyrics-card-lines.lines-count-1 .lyrics-card-line-trans {
-  font-size: 0.95rem;
+  font-size: 1.04rem;
 }
 
 .format-story .lyrics-card-lines.lines-count-1 .lyrics-card-line-orig {
-  font-size: 0.6rem;
+  font-size: 0.64rem;
 }
 
 .format-story .lyrics-card-divider {
@@ -992,7 +996,7 @@
 }
 
 .format-story .lyrics-card-solid-header {
-  padding-bottom: 0.58rem;
+  padding-bottom: 0.45rem;
 }
 
 .format-story .lyrics-card-service-logo {
@@ -1048,32 +1052,32 @@
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-thumb {
-  width: 48px !important;
-  height: 48px !important;
-  border-radius: 8px !important;
+  width: 36px !important;
+  height: 36px !important;
+  border-radius: 6px !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-blurred .lyrics-card-thumb {
-  width: 48px !important;
-  height: 48px !important;
-  border-radius: 8px !important;
+  width: 36px !important;
+  height: 36px !important;
+  border-radius: 7px !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-title {
-  font-size: 0.92rem !important;
+  font-size: 0.82rem !important;
   line-height: 1.25 !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-blurred .lyrics-card-title {
-  font-size: 0.88rem !important;
-}
-
-.lyrics-export-wrapper.export-card .lyrics-card-artist {
   font-size: 0.78rem !important;
 }
 
+.lyrics-export-wrapper.export-card .lyrics-card-artist {
+  font-size: 0.7rem !important;
+}
+
 .lyrics-export-wrapper.export-card .lyrics-card-blurred .lyrics-card-artist {
-  font-size: 0.76rem !important;
+  font-size: 0.68rem !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-lines {
@@ -1081,16 +1085,16 @@
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-line {
-  font-size: 1rem !important;
+  font-size: 1.1rem !important;
   line-height: 1.3 !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-line-orig {
-  font-size: 0.7rem !important;
+  font-size: 0.74rem !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-line-trans {
-  font-size: 1rem !important;
+  font-size: 1.1rem !important;
   line-height: 1.3 !important;
 }
 
@@ -1100,11 +1104,11 @@
 
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-5 .lyrics-card-line,
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-5 .lyrics-card-line-trans {
-  font-size: 1rem !important;
+  font-size: 1.08rem !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-5 .lyrics-card-line-orig {
-  font-size: 0.7rem !important;
+  font-size: 0.74rem !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-4 {
@@ -1113,11 +1117,11 @@
 
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-4 .lyrics-card-line,
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-4 .lyrics-card-line-trans {
-  font-size: 1.08rem !important;
+  font-size: 1.16rem !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-4 .lyrics-card-line-orig {
-  font-size: 0.73rem !important;
+  font-size: 0.77rem !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-3 {
@@ -1126,11 +1130,11 @@
 
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-3 .lyrics-card-line,
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-3 .lyrics-card-line-trans {
-  font-size: 1.16rem !important;
+  font-size: 1.24rem !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-3 .lyrics-card-line-orig {
-  font-size: 0.76rem !important;
+  font-size: 0.8rem !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-2 {
@@ -1139,11 +1143,11 @@
 
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-2 .lyrics-card-line,
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-2 .lyrics-card-line-trans {
-  font-size: 1.24rem !important;
+  font-size: 1.32rem !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-2 .lyrics-card-line-orig {
-  font-size: 0.8rem !important;
+  font-size: 0.84rem !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-1 {
@@ -1152,11 +1156,11 @@
 
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-1 .lyrics-card-line,
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-1 .lyrics-card-line-trans {
-  font-size: 1.32rem !important;
+  font-size: 1.42rem !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-lines.lines-count-1 .lyrics-card-line-orig {
-  font-size: 0.84rem !important;
+  font-size: 0.88rem !important;
 }
 
 .lyrics-export-wrapper.export-card .lyrics-card-service-logo {
@@ -1194,10 +1198,7 @@
   overflow: hidden !important;
 }
 
-.lyrics-export-wrapper.export-story .lyrics-card-target {
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35) !important;
-}
-
+.lyrics-export-wrapper.export-story .lyrics-card-target,
 .lyrics-export-wrapper.export-story.export-solid .lyrics-card-target,
 .lyrics-export-wrapper.export-card .lyrics-card-target,
 .lyrics-card-solid {
