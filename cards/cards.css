@@ -1,5 +1,30 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
+
 .cards-search-form {
   position: relative;
+}
+
+.cards-manual-row {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+}
+
+.cards-manual-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--color-text-muted);
+  opacity: 0.65;
+  text-decoration: none;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+
+.cards-manual-link:hover {
+  opacity: 1;
+  color: var(--color-text);
 }
 
 .search-dropdown-wrap {
@@ -330,6 +355,70 @@
   display: block;
 }
 
+.manual-cover-upload-btn {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: inherit;
+  opacity: 0.65;
+  background-color: rgba(128, 128, 128, 0.14);
+  cursor: pointer;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.manual-cover-upload-btn:hover {
+  opacity: 0.95;
+  background-color: rgba(128, 128, 128, 0.22);
+}
+
+.manual-cover-upload-label {
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.manual-cover-replace-btn {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: rgba(0, 0, 0, 0.45);
+  color: #ffffff;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+
+.music-card-cover-container:hover .manual-cover-replace-btn,
+.manual-cover-replace-btn:focus-visible {
+  opacity: 1;
+}
+
+.music-card-editable {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+  border-radius: 4px;
+  outline: none;
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.music-card-editable:hover {
+  background-color: rgba(128, 128, 128, 0.14);
+}
+
+.music-card-editable:focus {
+  background-color: rgba(128, 128, 128, 0.18);
+  box-shadow: 0 0 0 1.5px currentColor;
+}
+
 .music-card-meta {
   display: flex;
   flex-direction: column;
@@ -339,6 +428,7 @@
   gap: 0.18rem;
   padding: 0 0.15rem;
   box-sizing: border-box;
+  font-family: 'Inter', var(--font-sans);
 }
 
 .music-card-title {
@@ -486,6 +576,10 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.control-group[hidden] {
+  display: none;
 }
 
 .control-label-row {

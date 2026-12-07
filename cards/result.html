@@ -93,7 +93,7 @@
           </div>
         </div>
 
-        <div class="control-group">
+        <div class="control-group" id="ctrl-card-mode-group">
           <span class="control-label">Cover Mode</span>
           <div class="segmented-group" id="ctrl-card-mode">
             <button type="button" class="seg-btn active" data-mode="static">Static</button>
@@ -140,7 +140,7 @@
           </div>
         </div>
 
-        <div class="control-group control-toggle-row">
+        <div class="control-group control-toggle-row" id="ctrl-clean-title-row">
           <div>
             <span class="control-label">Clean title</span>
             <span class="control-hint">Remove text in parentheses</span>
@@ -150,6 +150,8 @@
             <span class="toggle-slider"></span>
           </label>
         </div>
+
+        <input type="file" id="manual-cover-input" accept="image/*" hidden />
 
         <button type="button" id="btn-download-card" class="primary-action-btn download-full-btn" disabled>
           <animate-icons name="download" size="18"></animate-icons>

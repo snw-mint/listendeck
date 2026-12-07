@@ -5,6 +5,33 @@ import { exportNodeAsPng, startEstimatedProgress } from "../shared/export.js";
 import { getCache, setCache, CACHE_TTL_CURRENT, CACHE_TTL_CLOSED } from "../shared/storage.js";
 
 const SESSION_KEY = "ld_cards_session";
+const MANUAL_DEFAULT_TITLE = "Lorem Ipsum";
+const MANUAL_DEFAULT_ARTIST = "Dolor Sit Amet";
+
+function cropImageToSquareDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const side = Math.min(img.naturalWidth, img.naturalHeight);
+        const outputSize = Math.min(side, 1080);
+        const sx = (img.naturalWidth - side) / 2;
+        const sy = (img.naturalHeight - side) / 2;
+        const canvas = document.createElement("canvas");
+        canvas.width = outputSize;
+        canvas.height = outputSize;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, sx, sy, side, side, 0, 0, outputSize, outputSize);
+        resolve(canvas.toDataURL("image/png"));
+      };
+      img.onerror = reject;
+      img.src = reader.result;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
 
 function escapeHtml(str) {
   return String(str || "")
@@ -820,6 +847,7 @@ function initResultPage() {
   if (!previewFrame) return;
 
   const ctrlLayout = document.getElementById("ctrl-card-layout");
+  const ctrlModeGroup = document.getElementById("ctrl-card-mode-group");
   const ctrlMode = document.getElementById("ctrl-card-mode");
   const animatedBtnWrap = document.getElementById("animated-btn-wrap");
   const btnModeAnimated = document.getElementById("btn-mode-animated");
@@ -829,12 +857,15 @@ function initResultPage() {
   const swatchAuto = document.getElementById("swatch-card-auto");
   const customColorInput = document.getElementById("ctrl-card-custom-color");
   const resetColorBtn = document.getElementById("btn-reset-card-color");
+  const cleanTitleRow = document.getElementById("ctrl-clean-title-row");
   const cleanTitleToggle = document.getElementById("ctrl-clean-title");
+  const manualCoverInput = document.getElementById("manual-cover-input");
   const downloadBtn = document.getElementById("btn-download-card");
   const downloadLabel = document.getElementById("download-card-label");
 
   const state = {
     item: null,
+    isManual: false,
     layout: "card",
     mode: "static",
     animatedUrl: null,
@@ -871,19 +902,48 @@ function initResultPage() {
     return { cardBg, textColor, mutedTextColor };
   };
 
-  const buildInnerCardHtml = (useVideo, layoutId) => {
+  const buildInnerCardHtml = (useVideo, layoutId, isExport = false) => {
     const { cardBg, textColor, mutedTextColor } = getCardAppearance();
     const serviceLogoSvg = getServiceLogoSvg(state.service);
-    const coverSrc = state.coverDataUrl || state.item?.coverHq || state.item?.cover || "/logo.svg";
-    const displayTitle = state.cleanTitle ? stripParentheses(state.item?.title || "") : state.item?.title || "";
+    const hasCover = Boolean(state.coverDataUrl || state.item?.coverHq || state.item?.cover);
+    const coverSrc = state.coverDataUrl || state.item?.coverHq || state.item?.cover || (state.isManual ? "" : "/logo.svg");
+    const displayTitle =
+      !state.isManual && state.cleanTitle ? stripParentheses(state.item?.title || "") : state.item?.title || "";
 
-    const mediaHtml =
-      useVideo && state.animatedUrl
-        ? `<video src="${escapeHtml(state.animatedUrl)}" poster="${escapeHtml(coverSrc)}" class="music-card-cover-video" autoplay loop muted playsinline crossorigin="anonymous"></video>`
-        : `<img src="${escapeHtml(coverSrc)}" alt="Cover" class="music-card-cover-img" crossorigin="anonymous" draggable="false" />`;
+    let mediaHtml = "";
+    if (state.isManual && !isExport) {
+      if (hasCover) {
+        mediaHtml = `
+          <img src="${escapeHtml(coverSrc)}" alt="Cover" class="music-card-cover-img" crossorigin="anonymous" draggable="false" />
+          <button type="button" class="manual-cover-replace-btn" data-manual-upload aria-label="Change cover image">
+            <animate-icons name="image-plus" size="24"></animate-icons>
+          </button>
+        `;
+      } else {
+        mediaHtml = `
+          <button type="button" class="manual-cover-upload-btn" data-manual-upload aria-label="Upload 1:1 cover image">
+            <animate-icons name="image-plus" size="28"></animate-icons>
+            <span class="manual-cover-upload-label">Add 1:1 cover</span>
+          </button>
+        `;
+      }
+    } else if (useVideo && state.animatedUrl) {
+      mediaHtml = `<video src="${escapeHtml(state.animatedUrl)}" poster="${escapeHtml(coverSrc)}" class="music-card-cover-video" autoplay loop muted playsinline crossorigin="anonymous"></video>`;
+    } else if (coverSrc) {
+      mediaHtml = `<img src="${escapeHtml(coverSrc)}" alt="Cover" class="music-card-cover-img" crossorigin="anonymous" draggable="false" />`;
+    }
 
     const isStory = layoutId === "solid" || layoutId === "blurred";
     const logoColor = isStory ? "rgba(255, 255, 255, 0.9)" : textColor;
+    const editableTitleAttrs =
+      state.isManual && !isExport
+        ? 'contenteditable="true" spellcheck="false" role="textbox" aria-label="Edit title" data-manual-field="title"'
+        : "";
+    const editableArtistAttrs =
+      state.isManual && !isExport
+        ? 'contenteditable="true" spellcheck="false" role="textbox" aria-label="Edit artist" data-manual-field="artist"'
+        : "";
+    const editableClass = state.isManual && !isExport ? " music-card-editable" : "";
 
     return `
       <div class="music-card-wrapper">
@@ -892,8 +952,8 @@ function initResultPage() {
             ${mediaHtml}
           </div>
           <div class="music-card-meta">
-            <span class="music-card-title" style="color: ${textColor};">${escapeHtml(displayTitle)}</span>
-            <span class="music-card-artist" style="color: ${mutedTextColor};">${escapeHtml(state.item?.artist || "")}</span>
+            <span class="music-card-title${editableClass}" style="color: ${textColor};" ${editableTitleAttrs}>${escapeHtml(displayTitle)}</span>
+            <span class="music-card-artist${editableClass}" style="color: ${mutedTextColor};" ${editableArtistAttrs}>${escapeHtml(state.item?.artist || "")}</span>
           </div>
         </div>
         ${serviceLogoSvg ? `<div class="music-card-service-logo" style="color: ${logoColor};">${serviceLogoSvg}</div>` : ""}
@@ -930,7 +990,7 @@ function initResultPage() {
 
     const useVideo = state.mode === "animated" && Boolean(state.animatedUrl);
     const solidBg = clampHexBrightness(state.dominant.hex, 138);
-    const coverSrc = state.coverDataUrl || state.item.coverHq || state.item.cover || "/logo.svg";
+    const coverSrc = state.coverDataUrl || state.item.coverHq || state.item.cover || (state.isManual ? "" : "/logo.svg");
     const isStory = state.layout === "solid" || state.layout === "blurred";
 
     let frameStyle = "";
@@ -939,12 +999,14 @@ function initResultPage() {
       frameStyle = `background-color: ${solidBg};`;
     } else if (state.layout === "blurred") {
       frameStyle = `background-color: ${state.dominant.darkerHex};`;
-      bgHtml = `<img src="${escapeHtml(coverSrc)}" class="story-blur-image" alt="" crossorigin="anonymous" />`;
+      if (coverSrc) {
+        bgHtml = `<img src="${escapeHtml(coverSrc)}" class="story-blur-image" alt="" crossorigin="anonymous" />`;
+      }
     }
 
     previewFrame.className = `cards-layout-frame ${isStory ? "format-story" : "format-card"}`;
     previewFrame.setAttribute("style", frameStyle);
-    previewFrame.innerHTML = `${bgHtml}${buildInnerCardHtml(useVideo, state.layout)}`;
+    previewFrame.innerHTML = `${bgHtml}${buildInnerCardHtml(useVideo, state.layout, false)}`;
 
     if (swatchAuto) swatchAuto.style.setProperty("--sw", state.dominant.lightHex || "#f4f4f6");
     resetColorBtn.hidden = !state.customColor;
@@ -964,9 +1026,9 @@ function initResultPage() {
   };
 
   const createExportElement = (layoutId) => {
-    const innerCardHtml = buildInnerCardHtml(false, layoutId);
+    const innerCardHtml = buildInnerCardHtml(false, layoutId, true);
     const solidBg = clampHexBrightness(state.dominant.hex, 138);
-    const coverSrc = state.coverDataUrl || state.item.coverHq || state.item.cover || "/logo.svg";
+    const coverSrc = state.coverDataUrl || state.item.coverHq || state.item.cover || (state.isManual ? "" : "/logo.svg");
     const isStoryFrame = layoutId === "solid" || layoutId === "blurred";
 
     const wrapper = document.createElement("div");
@@ -978,7 +1040,7 @@ function initResultPage() {
           ? `background-color: ${solidBg};`
           : `background-color: ${state.dominant.darkerHex};`;
       const bgImgHtml =
-        layoutId === "blurred"
+        layoutId === "blurred" && coverSrc
           ? `<img src="${escapeHtml(coverSrc)}" class="story-blur-image" alt="" crossorigin="anonymous" />`
           : "";
 
@@ -1441,6 +1503,66 @@ function initResultPage() {
     persist();
   });
 
+  previewFrame.addEventListener("click", (e) => {
+    if (e.target.closest("[data-manual-upload]")) {
+      manualCoverInput.click();
+    }
+  });
+
+  previewFrame.addEventListener("input", (e) => {
+    const fieldEl = e.target.closest("[data-manual-field]");
+    if (!fieldEl || !state.item) return;
+    const field = fieldEl.dataset.manualField;
+    state.item[field] = fieldEl.textContent.replace(/\r?\n/g, " ").trim();
+  });
+
+  previewFrame.addEventListener("keydown", (e) => {
+    const fieldEl = e.target.closest("[data-manual-field]");
+    if (!fieldEl) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      fieldEl.blur();
+    }
+  });
+
+  previewFrame.addEventListener("paste", (e) => {
+    const fieldEl = e.target.closest("[data-manual-field]");
+    if (!fieldEl) return;
+    e.preventDefault();
+    const text = (e.clipboardData?.getData("text/plain") || "").replace(/\r?\n/g, " ");
+    document.execCommand("insertText", false, text);
+  });
+
+  previewFrame.addEventListener(
+    "blur",
+    (e) => {
+      const fieldEl = e.target.closest("[data-manual-field]");
+      if (!fieldEl || !state.item) return;
+      const field = fieldEl.dataset.manualField;
+      const cleaned = fieldEl.textContent.replace(/\s+/g, " ").trim();
+      const fallback = field === "title" ? MANUAL_DEFAULT_TITLE : MANUAL_DEFAULT_ARTIST;
+      const finalValue = cleaned || fallback;
+      state.item[field] = finalValue;
+      fieldEl.textContent = finalValue;
+      persist();
+    },
+    true
+  );
+
+  manualCoverInput.addEventListener("change", async () => {
+    const file = manualCoverInput.files?.[0];
+    manualCoverInput.value = "";
+    if (!file || !file.type.startsWith("image/")) return;
+    try {
+      const dataUrl = await cropImageToSquareDataUrl(file);
+      state.coverDataUrl = dataUrl;
+      state.dominant = await extractDominantColor(dataUrl);
+      renderPreview();
+    } catch {
+      return;
+    }
+  });
+
   downloadBtn.addEventListener("click", async () => {
     if (!state.item) return;
     downloadBtn.disabled = true;
@@ -1537,11 +1659,46 @@ function initResultPage() {
 
   async function bootstrap() {
     const params = new URLSearchParams(window.location.search);
+    const isManual = params.get("mode") === "manual";
     const paramType = params.get("type") === "album" ? "album" : "track";
     const paramId = params.get("id");
     const paramTitle = params.get("title");
     const paramArtist = params.get("artist");
     const saved = loadSession();
+
+    if (isManual) {
+      state.isManual = true;
+      state.mode = "static";
+      state.isCheckingAnimated = false;
+      state.animatedUrl = null;
+      state.cleanTitle = false;
+      ctrlModeGroup.hidden = true;
+      cleanTitleRow.hidden = true;
+
+      const isSavedManual = saved?.item?.type === "manual";
+      state.item = isSavedManual
+        ? saved.item
+        : {
+            type: "manual",
+            rawId: "manual",
+            title: MANUAL_DEFAULT_TITLE,
+            artist: MANUAL_DEFAULT_ARTIST,
+            album: "",
+            cover: "",
+            coverHq: "",
+          };
+
+      if (isSavedManual) {
+        state.layout = saved.layout || "card";
+        state.customColor = saved.customColor || null;
+        state.service = saved.service || "none";
+      }
+
+      document.title = "Manual Mode · Cards · listendeck.";
+      renderPreview();
+      downloadBtn.disabled = false;
+      return;
+    }
 
     let item = null;
     if (paramId) {
