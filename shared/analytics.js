@@ -1,6 +1,4 @@
-const UMAMI_SCRIPT_URL = "https://cloud.umami.is/script.js";
-const UMAMI_WEBSITE_ID = "2323e391-df0f-4375-9d6c-57f81b62b3b4";
-const UMAMI_BEFORE_SEND_FN = "__listendeckUmamiBeforeSend";
+const VERCEL_ANALYTICS_SCRIPT_URL = "/_vercel/insights/script.js";
 const PRODUCTION_VERCEL_HOST = "listendeck.vercel.app";
 
 const BLOCKED_PROP_KEYS = new Set([
@@ -18,14 +16,6 @@ const BLOCKED_PROP_KEYS = new Set([
   "not_found",
   "id",
 ]);
-
-const RESULT_ROUTE_TITLES = {
-  "/charts/result.html": "Charts — listendeck.",
-  "/wrapped/result.html": "Wrapped — listendeck.",
-  "/match/result.html": "Match — listendeck.",
-  "/lyrics/result.html": "Lyrics — listendeck.",
-  "/cards/result.html": "Cards — listendeck.",
-};
 
 export const EVENTS = Object.freeze({
   SEARCH_SUBMIT: "search_submit",
@@ -52,30 +42,16 @@ function isProductionHost() {
   return true;
 }
 
-function sanitizeUrlPath(rawUrl) {
-  if (typeof rawUrl !== "string" || !rawUrl) return "/";
+function sanitizeUrl(rawUrl) {
+  if (typeof rawUrl !== "string" || !rawUrl) {
+    return `${window.location.origin}${window.location.pathname}`;
+  }
   try {
     const parsed = new URL(rawUrl, window.location.origin);
-    return parsed.pathname;
+    return `${parsed.origin}${parsed.pathname}`;
   } catch {
     return rawUrl.split("?")[0].split("#")[0] || "/";
   }
-}
-
-function sanitizeReferrer(rawReferrer) {
-  if (typeof rawReferrer !== "string" || !rawReferrer) return "";
-  try {
-    const parsed = new URL(rawReferrer);
-    return `${parsed.origin}${parsed.pathname}`;
-  } catch {
-    return rawReferrer.split("?")[0].split("#")[0];
-  }
-}
-
-function sanitizeTitle(rawTitle, cleanPath) {
-  const safeTitle = RESULT_ROUTE_TITLES[cleanPath];
-  if (safeTitle) return safeTitle;
-  return typeof rawTitle === "string" ? rawTitle : "";
 }
 
 function sanitizeEventProps(props) {
@@ -89,36 +65,22 @@ function sanitizeEventProps(props) {
   return Object.keys(clean).length > 0 ? clean : undefined;
 }
 
-function sanitizePayload(payload) {
-  if (!payload || typeof payload !== "object") return payload;
-  const cleanUrl = sanitizeUrlPath(payload.url || window.location.pathname);
-  const next = {
-    ...payload,
-    url: cleanUrl,
-    referrer: sanitizeReferrer(payload.referrer),
-    title: sanitizeTitle(payload.title, cleanUrl),
+function sanitizeBeforeSend(event) {
+  if (!event || typeof event !== "object") return event;
+  return {
+    ...event,
+    url: sanitizeUrl(event.url),
   };
-  if (next.data && typeof next.data === "object") {
-    const cleanData = sanitizeEventProps(next.data);
-    if (cleanData) {
-      next.data = cleanData;
-    } else {
-      delete next.data;
-    }
-  }
-  return next;
 }
 
 export function trackEvent(event, props) {
-  if (!event || typeof window.umami?.track !== "function") return;
+  if (!event || typeof window.va !== "function") return;
   const cleanProps = sanitizeEventProps(props);
-  window.umami.track((defaults) => {
-    const base = sanitizePayload(defaults);
-    if (cleanProps) {
-      return { ...base, name: event, data: cleanProps };
-    }
-    return { ...base, name: event };
-  });
+  if (cleanProps) {
+    window.va("event", { name: event, data: cleanProps });
+    return;
+  }
+  window.va("event", { name: event });
 }
 
 function handleDeclarativeClick(event) {
@@ -144,19 +106,20 @@ export function initAnalytics() {
   if (analyticsInitialized) return;
   analyticsInitialized = true;
 
-  window[UMAMI_BEFORE_SEND_FN] = (_type, payload) => sanitizePayload(payload);
-
   document.addEventListener("click", handleDeclarativeClick);
 
   if (!isProductionHost()) return;
-  if (document.querySelector(`script[data-website-id="${UMAMI_WEBSITE_ID}"]`)) return;
+  if (document.querySelector(`script[src="${VERCEL_ANALYTICS_SCRIPT_URL}"]`)) return;
+
+  window.va =
+    window.va ||
+    function () {
+      (window.vaq = window.vaq || []).push(arguments);
+    };
+  window.va("beforeSend", sanitizeBeforeSend);
 
   const script = document.createElement("script");
   script.defer = true;
-  script.src = UMAMI_SCRIPT_URL;
-  script.setAttribute("data-website-id", UMAMI_WEBSITE_ID);
-  script.setAttribute("data-exclude-search", "true");
-  script.setAttribute("data-exclude-hash", "true");
-  script.setAttribute("data-before-send", UMAMI_BEFORE_SEND_FN);
+  script.src = VERCEL_ANALYTICS_SCRIPT_URL;
   document.head.appendChild(script);
 }
