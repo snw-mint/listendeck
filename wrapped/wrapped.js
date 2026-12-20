@@ -29,6 +29,28 @@ const EXPORT_UNLOCK_DELAY_MS = 450;
 let currentWrappedData = null;
 let customArtistImage = null;
 let exportUnlockTimer = null;
+let activeEnrichAbort = null;
+let activeUsername = "";
+
+function getWrappedCacheKey(username, year) {
+  return `wrapped:v3:${username.toLowerCase()}:${WRAPPED_RANGE}:${year}`;
+}
+
+function formatListenBrainzError(err, username) {
+  if (err?.status === 404) {
+    return `User "${username}" not found on ListenBrainz.`;
+  }
+  if (err?.status === 429) {
+    return "ListenBrainz rate limit reached. Try again shortly.";
+  }
+  if (err?.code === "TIMEOUT") {
+    return "ListenBrainz request timed out. Please try again.";
+  }
+  if (Number.isFinite(err?.status)) {
+    return `ListenBrainz returned HTTP ${err.status}. Please try again.`;
+  }
+  return "Unable to reach ListenBrainz. Please try again.";
+}
 
 function setExportButtonLocked(locked) {
   const btn = document.getElementById("export-wrapped-btn");
@@ -60,21 +82,43 @@ function scheduleExportUnlock(data) {
   }, EXPORT_UNLOCK_DELAY_MS);
 }
 
-function updateLoadingProgress({ visible, current = 1, total = MAX_WRAPPED_PAGES, label = "Fetching listens" }) {
+function updateLoadingProgress({
+  visible,
+  current = 1,
+  total = 0,
+  label = "Fetching listens",
+  text = "",
+  showBar = true,
+  showRetry = false,
+}) {
   const statusEl = document.getElementById("wrappedFetchStatus");
+  const retryBtn = document.getElementById("wrappedRetryBtn");
   const progressEl = document.getElementById("wrappedBannerProgress");
   const barEl = document.getElementById("wrappedBannerBar");
 
   if (statusEl) {
     statusEl.classList.toggle("is-visible", Boolean(visible));
     statusEl.setAttribute("aria-hidden", String(!visible));
-    statusEl.textContent = visible ? `${label} ${current}/${total}` : "";
+    if (!visible) {
+      statusEl.textContent = "";
+    } else if (text) {
+      statusEl.textContent = text;
+    } else if (total > 0) {
+      statusEl.textContent = `${label} ${current}/${total}`;
+    } else {
+      statusEl.textContent = `${label} (page ${current})`;
+    }
+  }
+  if (retryBtn) {
+    retryBtn.hidden = !showRetry;
   }
   if (progressEl) {
-    progressEl.classList.toggle("is-visible", Boolean(visible));
+    progressEl.classList.toggle("is-visible", Boolean(visible && showBar));
   }
   if (barEl) {
-    const pct = visible ? Math.max(0, Math.min(100, (current / Math.max(1, total)) * 100)) : 0;
+    const pct = visible && showBar && total > 0
+      ? Math.max(0, Math.min(100, (current / total) * 100))
+      : 0;
     barEl.style.width = `${pct}%`;
   }
 }
@@ -120,35 +164,46 @@ function getYearWindow() {
   };
 }
 
-async function estimateYearPages(username) {
+async function estimateYearPages(username, signal) {
   try {
-    const activityRes = await listenbrainz.getUserListeningActivity(username, { range: WRAPPED_RANGE });
+    const activityRes = await listenbrainz.getUserListeningActivity(username, {
+      range: WRAPPED_RANGE,
+      signal,
+    });
     const buckets = activityRes?.payload?.listening_activity || [];
     const total = buckets.reduce((sum, bucket) => sum + Number(bucket?.listen_count || 0), 0);
     if (total > 0) {
       return Math.max(1, Math.min(MAX_WRAPPED_PAGES, Math.ceil(total / LISTENS_PAGE_SIZE)));
     }
-  } catch {
+  } catch (err) {
+    if (err?.status === 404 || signal?.aborted) throw err;
   }
-  return MAX_WRAPPED_PAGES;
+  return 0;
 }
 
-async function fetchYearListens(username, startTs, endTs, onProgress) {
+async function fetchYearListens(username, startTs, endTs, { knownTotal = 0, onProgress, signal } = {}) {
   const collected = [];
   const seen = new Set();
   let cursorMaxTs = endTs;
-  let totalPages = await estimateYearPages(username);
+  let totalPages = knownTotal > 0
+    ? Math.max(1, Math.min(MAX_WRAPPED_PAGES, Math.ceil(knownTotal / LISTENS_PAGE_SIZE)))
+    : await estimateYearPages(username, signal);
+  let completed = false;
 
   for (let page = 1; page <= MAX_WRAPPED_PAGES; page++) {
-    if (page > totalPages) totalPages = page;
+    if (totalPages > 0 && page > totalPages) totalPages = page;
     onProgress?.(page, totalPages);
 
     const response = await listenbrainz.getUserListens(username, {
       maxTs: cursorMaxTs,
       count: LISTENS_PAGE_SIZE,
+      signal,
     });
     const batch = response?.payload?.listens || [];
-    if (!batch.length) break;
+    if (!batch.length) {
+      completed = true;
+      break;
+    }
 
     for (const listen of batch) {
       const ts = Number(listen?.listened_at);
@@ -163,13 +218,14 @@ async function fetchYearListens(username, startTs, endTs, onProgress) {
 
     const oldestTs = Number(batch[batch.length - 1]?.listened_at);
     if (!Number.isFinite(oldestTs) || oldestTs <= startTs || batch.length < LISTENS_PAGE_SIZE || oldestTs >= cursorMaxTs) {
+      completed = true;
       onProgress?.(page, page);
       break;
     }
     cursorMaxTs = oldestTs;
   }
 
-  return collected;
+  return { listens: collected, completed };
 }
 
 function getListenDurationMs(listen) {
@@ -600,43 +656,134 @@ async function resolveVibe(topTrack, topAlbum) {
   }
 }
 
-async function fetchWrappedData(username) {
-  const windowInfo = getYearWindow();
-  const cacheKey = `wrapped:v2:${username.toLowerCase()}:${WRAPPED_RANGE}:${windowInfo.year}`;
-  const cached = getCache(cacheKey);
-  if (cached) return cached;
+function resolveClubFromDailyActivity(dailyActivity) {
+  if (!dailyActivity || typeof dailyActivity !== "object") return "Listener Club";
+  const tzOffsetHours = -Math.round(new Date().getTimezoneOffset() / 60);
+  const hourBuckets = { night: 0, morning: 0, afternoon: 0, evening: 0 };
 
-  updateLoadingProgress({ visible: true, current: 1, total: MAX_WRAPPED_PAGES });
-  const listens = await fetchYearListens(
-    username,
-    windowInfo.startTs,
-    windowInfo.endTs,
-    (current, total) => {
-      updateLoadingProgress({ visible: true, current, total });
+  for (const entries of Object.values(dailyActivity)) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      const utcHour = Number(entry?.hour);
+      const count = Number(entry?.listen_count || 0);
+      if (!Number.isFinite(utcHour) || count <= 0) continue;
+      const localHour = ((utcHour + tzOffsetHours) % 24 + 24) % 24;
+      if (localHour >= 5 && localHour < 12) hourBuckets.morning += count;
+      else if (localHour >= 12 && localHour < 18) hourBuckets.afternoon += count;
+      else if (localHour >= 18 && localHour < 22) hourBuckets.evening += count;
+      else hourBuckets.night += count;
     }
+  }
+
+  return resolveListeningClub(hourBuckets);
+}
+
+async function fetchStatsSnapshot(username, windowInfo) {
+  updateLoadingProgress({ visible: true, current: 1, total: 4, label: "Loading stats" });
+  const artistsRes = await listenbrainz.getUserStatsArtists(username, { range: WRAPPED_RANGE, count: 10 });
+
+  updateLoadingProgress({ visible: true, current: 2, total: 4, label: "Loading stats" });
+  const recordingsRes = await listenbrainz.getUserStatsRecordings(username, { range: WRAPPED_RANGE, count: 25 });
+
+  updateLoadingProgress({ visible: true, current: 3, total: 4, label: "Loading stats" });
+  const releasesRes = await listenbrainz.getUserStatsReleases(username, { range: WRAPPED_RANGE, count: 10 });
+
+  updateLoadingProgress({ visible: true, current: 4, total: 4, label: "Loading stats" });
+  const activityRes = await listenbrainz.getUserListeningActivity(username, { range: WRAPPED_RANGE });
+
+  const artists = (artistsRes?.payload?.artists || [])
+    .filter((item) => item?.artist_name)
+    .map((item) => ({
+      title: item.artist_name.trim(),
+      subtitle: "",
+      plays: Number(item.listen_count || 0),
+      cover: "",
+    }));
+
+  const rawRecordings = (recordingsRes?.payload?.recordings || []).filter(
+    (item) => item?.track_name || item?.recording_name
   );
+  const tracks = rawRecordings.slice(0, 10).map((item) => ({
+    title: (item.track_name || item.recording_name).trim(),
+    subtitle: (item.artist_name || "Unknown Artist").trim(),
+    plays: Number(item.listen_count || 0),
+    releaseName: (item.release_name || "").trim(),
+    recordingMbid: item.recording_mbid || "",
+    caaReleaseMbid: item.caa_release_mbid || "",
+    caaId: item.caa_id || "",
+    cover: "",
+  }));
 
-  const aggregated = aggregateListens(listens, windowInfo.elapsedDays);
-  const { artists, tracks, albums } = aggregated;
+  const albums = (releasesRes?.payload?.releases || [])
+    .filter((item) => item?.release_name)
+    .map((item) => ({
+      title: item.release_name.trim(),
+      subtitle: (item.artist_name || "Unknown Artist").trim(),
+      plays: Number(item.listen_count || 0),
+      caaReleaseMbid: item.caa_release_mbid || "",
+      caaId: item.caa_id || "",
+      cover: "",
+    }));
 
-  const [artistCover, trackCover, albumCovers, vibe] = await Promise.all([
+  if (!artists.length && !tracks.length && !albums.length) {
+    return null;
+  }
+
+  let club = "Listener Club";
+  try {
+    const dailyRes = await listenbrainz.getUserDailyActivity(username, { range: WRAPPED_RANGE });
+    club = resolveClubFromDailyActivity(dailyRes?.payload?.daily_activity);
+  } catch (err) {
+    if (err?.status === 404) throw err;
+  }
+
+  const buckets = activityRes?.payload?.listening_activity || [];
+  const activityTotal = buckets.reduce((sum, bucket) => sum + Number(bucket?.listen_count || 0), 0);
+  const artistTotal = artists.reduce((sum, item) => sum + item.plays, 0);
+  const trackTotal = rawRecordings.reduce((sum, item) => sum + Number(item.listen_count || 0), 0);
+  const albumTotal = albums.reduce((sum, item) => sum + item.plays, 0);
+  const totalListens = activityTotal || Math.max(artistTotal, trackTotal, albumTotal);
+  const totalMinutes = Math.round((totalListens * FALLBACK_DURATION_MS) / 60000);
+  const dailyAvg = Math.round(totalListens / Math.max(1, windowInfo.elapsedDays));
+
+  const topRecordingMbids = rawRecordings
+    .filter((item) => item.recording_mbid)
+    .slice(0, 25)
+    .map((item) => ({ mbid: item.recording_mbid, plays: Number(item.listen_count || 1) }));
+
+  return {
+    totalListens,
+    totalMinutes,
+    dailyAvg,
+    club,
+    obsession: null,
+    artists,
+    tracks,
+    albums,
+    topRecordingMbids,
+    isEnriched: false,
+  };
+}
+
+async function resolveTopCoversAndVibe(artists, tracks, albums) {
+  const [artistCover, trackCover, albumCover, vibe] = await Promise.all([
     artists[0] ? resolveArtistCover(artists[0].title) : Promise.resolve(""),
     tracks[0] ? resolveTrackCover(tracks[0]) : Promise.resolve(""),
-    Promise.all(
-      albums.slice(0, 10).map((album) =>
-        resolveAlbumCover(album.title, album.subtitle, album.caaReleaseMbid, album.caaId)
-      )
-    ),
+    albums[0]
+      ? resolveAlbumCover(albums[0].title, albums[0].subtitle, albums[0].caaReleaseMbid, albums[0].caaId)
+      : Promise.resolve(""),
     resolveVibe(tracks[0], albums[0]),
   ]);
 
   if (artists[0]) artists[0].cover = artistCover;
   if (tracks[0]) tracks[0].cover = trackCover;
-  albumCovers.forEach((cover, idx) => {
-    if (albums[idx]) albums[idx].cover = cover;
-  });
-  const albumCover = albumCovers[0] || "";
+  if (albums[0]) albums[0].cover = albumCover;
 
+  return { artistCover, trackCover, albumCover, vibe };
+}
+
+function buildWrappedPayload(windowInfo, aggregated, covers) {
+  const { artists, tracks, albums } = aggregated;
   const obsession = aggregated.obsession;
   const obsessionMatchesTopTrack =
     obsession &&
@@ -644,13 +791,15 @@ async function fetchWrappedData(username) {
     obsession.title.toLowerCase() === tracks[0].title.toLowerCase() &&
     obsession.artist.toLowerCase() === tracks[0].subtitle.toLowerCase();
 
-  const data = {
+  return {
     year: windowInfo.year,
     storyHeading: windowInfo.storyHeading,
+    isEnriched: Boolean(aggregated.isEnriched),
     stats: {
       totalListens: aggregated.totalListens,
       totalMinutes: aggregated.totalMinutes,
       totalHours: Math.round(aggregated.totalMinutes / 60),
+      minutesExact: Boolean(aggregated.minutesExact),
       listens: formatNumber(aggregated.totalListens),
       minutes: formatNumber(aggregated.totalMinutes),
       club: aggregated.club,
@@ -662,20 +811,186 @@ async function fetchWrappedData(username) {
       obsessionReleaseName: obsession ? obsession.releaseName : "",
       obsessionCaaReleaseMbid: obsession ? obsession.caaReleaseMbid : "",
       obsessionCaaId: obsession ? obsession.caaId : "",
-      obsessionCover: obsessionMatchesTopTrack ? trackCover : "",
+      obsessionCover: obsessionMatchesTopTrack ? covers.trackCover : "",
       dailyAvg: formatNumber(aggregated.dailyAvg),
-      vibe,
+      vibe: covers.vibe,
     },
-    heroCover: artistCover || albumCover || trackCover || "",
+    heroCover: covers.artistCover || covers.albumCover || covers.trackCover || "",
     artists,
     tracks,
     albums,
     topRecordingMbids: aggregated.topRecordingMbids,
     genres: null,
   };
+}
 
+async function fetchWrappedData(username) {
+  const windowInfo = getYearWindow();
+  const cacheKey = getWrappedCacheKey(username, windowInfo.year);
+  const cached = getCache(cacheKey);
+  if (cached) return { data: cached, fromCache: true };
+
+  const statsSnapshot = await fetchStatsSnapshot(username, windowInfo);
+  if (statsSnapshot) {
+    const covers = await resolveTopCoversAndVibe(
+      statsSnapshot.artists,
+      statsSnapshot.tracks,
+      statsSnapshot.albums
+    );
+    const data = buildWrappedPayload(windowInfo, statsSnapshot, covers);
+    setCache(cacheKey, data, CACHE_TTL_WRAPPED);
+    return { data, fromCache: false };
+  }
+
+  updateLoadingProgress({ visible: true, current: 1, total: 0, label: "Fetching listens" });
+  const { listens, completed } = await fetchYearListens(username, windowInfo.startTs, windowInfo.endTs, {
+    onProgress: (current, total) => {
+      updateLoadingProgress({ visible: true, current, total, label: "Fetching listens" });
+    },
+  });
+
+  const aggregated = {
+    ...aggregateListens(listens, windowInfo.elapsedDays),
+    isEnriched: true,
+    minutesExact: completed,
+  };
+  const covers = await resolveTopCoversAndVibe(
+    aggregated.artists,
+    aggregated.tracks,
+    aggregated.albums
+  );
+  const data = buildWrappedPayload(windowInfo, aggregated, covers);
   setCache(cacheKey, data, CACHE_TTL_WRAPPED);
-  return data;
+  return { data, fromCache: false };
+}
+
+function setObsessionLoading(active) {
+  const obsessionEl = document.getElementById("userObsession");
+  if (!obsessionEl) return;
+  obsessionEl.classList.toggle("skeleton", active);
+  obsessionEl.classList.toggle("skeleton-text", active);
+  if (active) {
+    obsessionEl.textContent = "";
+    obsessionEl.removeAttribute("title");
+  }
+}
+
+function updateStatsDom(data) {
+  setStatsSkeleton(false);
+
+  document.getElementById("userScrobbles").textContent = data.stats.listens;
+  const minutesEl = document.getElementById("userMinutes");
+  minutesEl.textContent = data.stats.minutes;
+  if (data.stats.minutesExact) {
+    minutesEl.removeAttribute("title");
+  } else {
+    minutesEl.setAttribute("title", "Estimated from listen count");
+  }
+
+  const obsessionEl = document.getElementById("userObsession");
+  if (activeEnrichAbort && !data.stats.obsessionTrack) {
+    setObsessionLoading(true);
+  } else {
+    setObsessionLoading(false);
+    const obsessionName = data.stats.obsessionTrack || data.stats.obsession || "—";
+    obsessionEl.textContent = obsessionName;
+    if (data.stats.obsessionTrack) {
+      const fullTitle = data.stats.obsessionArtist
+        ? `${data.stats.obsessionTrack} · ${data.stats.obsessionArtist}`
+        : data.stats.obsessionTrack;
+      obsessionEl.setAttribute("title", fullTitle);
+    }
+  }
+
+  document.getElementById("userDailyAvg").textContent = data.stats.dailyAvg;
+  document.getElementById("userVibe").textContent = data.stats.vibe;
+}
+
+async function enrichWrappedWithHistory(username, data) {
+  activeEnrichAbort?.abort();
+  const controller = new AbortController();
+  activeEnrichAbort = controller;
+  const windowInfo = getYearWindow();
+
+  setObsessionLoading(true);
+  updateLoadingProgress({
+    visible: true,
+    current: 1,
+    total: Math.max(1, Math.min(MAX_WRAPPED_PAGES, Math.ceil((data.stats.totalListens || 0) / LISTENS_PAGE_SIZE))),
+    label: "Syncing history",
+  });
+
+  try {
+    const { listens, completed } = await fetchYearListens(username, windowInfo.startTs, windowInfo.endTs, {
+      knownTotal: data.stats.totalListens || 0,
+      signal: controller.signal,
+      onProgress: (current, total) => {
+        updateLoadingProgress({ visible: true, current, total, label: "Syncing history" });
+      },
+    });
+    if (controller.signal.aborted || currentWrappedData !== data) return;
+
+    const aggregated = aggregateListens(listens, windowInfo.elapsedDays);
+    if (aggregated.totalListens > 0) {
+      if (completed || aggregated.totalMinutes > data.stats.totalMinutes) {
+        data.stats.totalMinutes = aggregated.totalMinutes;
+        data.stats.totalHours = Math.round(aggregated.totalMinutes / 60);
+        data.stats.minutes = formatNumber(aggregated.totalMinutes);
+        data.stats.minutesExact = completed;
+      }
+      data.stats.club = aggregated.club;
+      if (aggregated.totalListens > data.stats.totalListens) {
+        data.stats.totalListens = aggregated.totalListens;
+        data.stats.listens = formatNumber(aggregated.totalListens);
+        data.stats.dailyAvg = formatNumber(aggregated.dailyAvg);
+      }
+    }
+
+    const obsession = aggregated.obsession;
+    if (obsession) {
+      const matchesTop =
+        data.tracks[0] &&
+        obsession.title.toLowerCase() === data.tracks[0].title.toLowerCase() &&
+        obsession.artist.toLowerCase() === data.tracks[0].subtitle.toLowerCase();
+      data.stats.obsession = obsession.title;
+      data.stats.obsessionTrack = obsession.title;
+      data.stats.obsessionArtist = obsession.artist;
+      data.stats.obsessionDays = obsession.days;
+      data.stats.obsessionPlays = obsession.plays;
+      data.stats.obsessionReleaseName = obsession.releaseName;
+      data.stats.obsessionCaaReleaseMbid = obsession.caaReleaseMbid;
+      data.stats.obsessionCaaId = obsession.caaId;
+      if (matchesTop && data.tracks[0].cover) {
+        data.stats.obsessionCover = data.tracks[0].cover;
+      }
+    }
+
+    data.isEnriched = true;
+    if (activeEnrichAbort === controller) {
+      activeEnrichAbort = null;
+    }
+    persistWrappedCache(username, data);
+    updateStatsDom(data);
+    updateLoadingProgress({ visible: false });
+  } catch (err) {
+    if (controller.signal.aborted || currentWrappedData !== data) return;
+    if (err?.status === 404) {
+      window.location.replace(`/wrapped/?not_found=${encodeURIComponent(username)}`);
+      return;
+    }
+    setObsessionLoading(false);
+    document.getElementById("userObsession").textContent = data.stats.obsessionTrack || "—";
+    updateLoadingProgress({
+      visible: true,
+      text: "History unavailable",
+      showBar: false,
+      showRetry: true,
+    });
+  } finally {
+    if (activeEnrichAbort === controller) {
+      activeEnrichAbort = null;
+    }
+  }
 }
 
 function setStatsSkeleton(active) {
@@ -694,21 +1009,7 @@ function setStatsSkeleton(active) {
 
 function applyWrappedToDom(data) {
   currentWrappedData = data;
-  setStatsSkeleton(false);
-
-  document.getElementById("userScrobbles").textContent = data.stats.listens;
-  document.getElementById("userMinutes").textContent = data.stats.minutes;
-  const obsessionEl = document.getElementById("userObsession");
-  const obsessionName = data.stats.obsessionTrack || data.stats.obsession || "—";
-  obsessionEl.textContent = obsessionName;
-  if (data.stats.obsessionTrack) {
-    const fullTitle = data.stats.obsessionArtist
-      ? `${data.stats.obsessionTrack} · ${data.stats.obsessionArtist}`
-      : data.stats.obsessionTrack;
-    obsessionEl.setAttribute("title", fullTitle);
-  }
-  document.getElementById("userDailyAvg").textContent = data.stats.dailyAvg;
-  document.getElementById("userVibe").textContent = data.stats.vibe;
+  updateStatsDom(data);
 
   const effectiveHero = customArtistImage || data.heroCover;
   const artistCoverEl = document.getElementById("artistCover");
@@ -790,11 +1091,7 @@ function initLandingForm() {
       trackEvent(EVENTS.SEARCH_SUBMIT, { tool: "wrapped" });
       window.location.href = `/wrapped/result.html?user=${encodeURIComponent(user)}`;
     } catch (err) {
-      if (err?.status === 404) {
-        setError(`User "${user}" not found on ListenBrainz.`);
-      } else {
-        setError("Unable to reach ListenBrainz. Please try again.");
-      }
+      setError(formatListenBrainzError(err, user));
       if (submitBtn) {
         submitBtn.disabled = false;
         submitBtn.textContent = "Generate";
@@ -809,19 +1106,26 @@ async function loadWrapped(username) {
   const listAlbums = document.getElementById("listTopAlbums");
   const memoryKey = `${username.toLowerCase()}:${WRAPPED_RANGE}`;
 
+  activeEnrichAbort?.abort();
   currentWrappedData = null;
   setExportButtonLocked(true);
   setStatsSkeleton(true);
+  updateLoadingProgress({ visible: false });
 
   renderSkeleton(listArtists, false);
   renderSkeleton(listTracks, true);
   renderSkeleton(listAlbums, true);
 
   try {
-    const data = await fetchWrappedData(username);
+    const { data } = await fetchWrappedData(username);
     lastValidResults.set(memoryKey, data);
     applyWrappedToDom(data);
     scheduleExportUnlock(data);
+    updateLoadingProgress({ visible: false });
+
+    if (!data.isEnriched) {
+      enrichWrappedWithHistory(username, data);
+    }
   } catch (err) {
     if (err?.status === 404) {
       window.location.replace(`/wrapped/?not_found=${encodeURIComponent(username)}`);
@@ -831,6 +1135,7 @@ async function loadWrapped(username) {
     if (fallback) {
       applyWrappedToDom(fallback);
       scheduleExportUnlock(fallback);
+      updateLoadingProgress({ visible: false });
       return;
     }
     setExportButtonLocked(true);
@@ -840,12 +1145,16 @@ async function loadWrapped(username) {
     document.getElementById("userObsession").textContent = "—";
     document.getElementById("userDailyAvg").textContent = "—";
     document.getElementById("userVibe").textContent = "—";
-    const msg = "Unable to load ListenBrainz data.";
+    const msg = formatListenBrainzError(err, username);
     renderEmpty(listArtists, msg);
     renderEmpty(listTracks, msg);
     renderEmpty(listAlbums, msg);
-  } finally {
-    updateLoadingProgress({ visible: false });
+    updateLoadingProgress({
+      visible: true,
+      text: msg,
+      showBar: false,
+      showRetry: true,
+    });
   }
 }
 
@@ -926,8 +1235,7 @@ function populateFullCollage(data) {
 
 function persistWrappedCache(username, data) {
   const year = data.year || new Date().getFullYear();
-  const cacheKey = `wrapped:v2:${username.toLowerCase()}:${WRAPPED_RANGE}:${year}`;
-  setCache(cacheKey, data, CACHE_TTL_WRAPPED);
+  setCache(getWrappedCacheKey(username, year), data, CACHE_TTL_WRAPPED);
 }
 
 async function ensureTopFiveCovers(type, data, username) {
@@ -1627,8 +1935,17 @@ function initResultPage() {
     return;
   }
 
+  activeUsername = username;
   addRecentUser("wrapped", username);
   document.getElementById("userDisplayName").textContent = username;
+
+  document.getElementById("wrappedRetryBtn")?.addEventListener("click", () => {
+    if (currentWrappedData && !currentWrappedData.isEnriched) {
+      enrichWrappedWithHistory(activeUsername, currentWrappedData);
+      return;
+    }
+    loadWrapped(activeUsername);
+  });
 
   initArtistImageUpload();
   loadWrapped(username);

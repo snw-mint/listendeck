@@ -6,9 +6,28 @@ const DEFAULT_TIMEOUT = 10000;
 const LB_MIN_INTERVAL_MS = 1100;
 
 let lbNextAllowedAt = 0;
+let lbQueue = Promise.resolve();
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function createAbortError(signal) {
+  return signal?.reason || new DOMException("Aborted", "AbortError");
+}
+
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(createAbortError(signal));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(createAbortError(signal));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
 }
 
 function parseRateLimitResetMs(headers) {
@@ -38,47 +57,114 @@ function parseRetryAfter(headerValue, attempt, headers) {
   return Math.min(2000 * (attempt + 1), 12000);
 }
 
-async function requestJson(url, { timeout = DEFAULT_TIMEOUT, retries = 0, paceListenBrainz = false } = {}) {
-  for (let attempt = 0; attempt <= retries; attempt++) {
-    if (paceListenBrainz) {
-      const wait = lbNextAllowedAt - Date.now();
-      if (wait > 0) {
-        await sleep(wait);
-      }
-      lbNextAllowedAt = Date.now() + LB_MIN_INTERVAL_MS;
-    }
+function isRetryableStatus(status) {
+  return status === 408 || status === 429 || status >= 500;
+}
 
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeout);
+function isRetryableError(err) {
+  return err?.code === "TIMEOUT" || err instanceof TypeError || isRetryableStatus(err?.status);
+}
+
+function enqueueListenBrainz(task, signal) {
+  const run = async () => {
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
+    const wait = lbNextAllowedAt - Date.now();
+    if (wait > 0) {
+      await sleep(wait, signal);
+    }
+    lbNextAllowedAt = Date.now() + LB_MIN_INTERVAL_MS;
+    return task();
+  };
+  const next = lbQueue.then(run, run);
+  lbQueue = next.catch(() => {});
+  return next;
+}
+
+async function fetchJsonOnce(url, { timeout, paceListenBrainz, signal }) {
+  const controller = new AbortController();
+  let timedOut = false;
+  const onExternalAbort = () => controller.abort();
+  signal?.addEventListener("abort", onExternalAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeout);
+
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (paceListenBrainz) {
+      const rawRemaining = res.headers.get("X-RateLimit-Remaining");
+      const resetMs = parseRateLimitResetMs(res.headers);
+      if (rawRemaining !== null && Number(rawRemaining) <= 2 && resetMs) {
+        lbNextAllowedAt = Math.max(lbNextAllowedAt, Date.now() + resetMs);
+      }
+    }
+    if (res.status === 204) {
+      return { retry: false, value: null };
+    }
+    if (res.status === 429) {
+      const error = new Error("HTTP 429");
+      error.status = 429;
+      return {
+        retry: true,
+        error,
+        headers: res.headers,
+        retryAfter: res.headers.get("Retry-After"),
+      };
+    }
+    if (!res.ok) {
+      const error = new Error(`HTTP ${res.status}`);
+      error.status = res.status;
+      throw error;
+    }
+    return { retry: false, value: await res.json() };
+  } catch (err) {
+    if (signal?.aborted) {
+      throw createAbortError(signal);
+    }
+    if (timedOut) {
+      const timeoutError = new Error("Request timeout");
+      timeoutError.name = "TimeoutError";
+      timeoutError.code = "TIMEOUT";
+      throw timeoutError;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", onExternalAbort);
+  }
+}
+
+async function requestJson(url, { timeout = DEFAULT_TIMEOUT, retries = 0, paceListenBrainz = false, signal } = {}) {
+  for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      const res = await fetch(url, { signal: controller.signal });
+      const execute = () => fetchJsonOnce(url, { timeout, paceListenBrainz, signal });
+      const result = paceListenBrainz
+        ? await enqueueListenBrainz(execute, signal)
+        : await execute();
+
+      if (!result.retry) {
+        return result.value;
+      }
+
+      const waitMs = parseRetryAfter(result.retryAfter, attempt, result.headers);
       if (paceListenBrainz) {
-        const remaining = Number(res.headers.get("X-RateLimit-Remaining"));
-        const resetMs = parseRateLimitResetMs(res.headers);
-        if (Number.isFinite(remaining) && remaining <= 2 && resetMs) {
-          lbNextAllowedAt = Math.max(lbNextAllowedAt, Date.now() + resetMs);
-        }
+        lbNextAllowedAt = Math.max(lbNextAllowedAt, Date.now() + waitMs);
       }
-      if (res.status === 204) {
-        return null;
+      if (attempt >= retries) {
+        throw result.error;
       }
-      if (res.status === 429 && attempt < retries) {
-        const waitMs = parseRetryAfter(res.headers.get("Retry-After"), attempt, res.headers);
-        if (paceListenBrainz) {
-          lbNextAllowedAt = Math.max(lbNextAllowedAt, Date.now() + waitMs);
-        }
-        clearTimeout(timer);
-        await sleep(waitMs);
-        continue;
+      if (!paceListenBrainz) {
+        await sleep(waitMs, signal);
       }
-      if (!res.ok) {
-        const error = new Error(`HTTP ${res.status}`);
-        error.status = res.status;
-        throw error;
+    } catch (err) {
+      if (signal?.aborted || attempt >= retries || !isRetryableError(err)) {
+        throw err;
       }
-      return await res.json();
-    } finally {
-      clearTimeout(timer);
+      const backoffMs = Math.min(1500 * (attempt + 1), 6000);
+      await sleep(backoffMs, signal);
     }
   }
 }
@@ -137,59 +223,79 @@ async function requestDeezer(path, params = {}) {
 }
 
 export const listenbrainz = {
-  getUserCount(username) {
+  getUserCount(username, { signal } = {}) {
     const user = encodeURIComponent(username.trim());
-    return requestJson(`${LB_BASE}/user/${user}/listen-count`, { retries: 3, paceListenBrainz: true });
+    return requestJson(`${LB_BASE}/user/${user}/listen-count`, {
+      timeout: 15000,
+      retries: 3,
+      paceListenBrainz: true,
+      signal,
+    });
   },
-  getUserListens(username, { maxTs, count = 1000, retries = 4 } = {}) {
+  getUserListens(username, { maxTs, count = 1000, retries = 3, signal } = {}) {
     const user = encodeURIComponent(username.trim());
     const query = new URLSearchParams({ count: String(count) });
     if (Number.isFinite(maxTs)) {
       query.set("max_ts", String(Math.floor(maxTs)));
     }
     return requestJson(`${LB_BASE}/user/${user}/listens?${query.toString()}`, {
-      timeout: 15000,
+      timeout: 20000,
       retries,
       paceListenBrainz: true,
+      signal,
     });
   },
-  getUserStatsArtists(username, { range = "this_year", count = 10, offset = 0 } = {}) {
+  getUserStatsArtists(username, { range = "this_year", count = 10, offset = 0, signal } = {}) {
     const user = encodeURIComponent(username.trim());
     const query = new URLSearchParams({ range, count: String(count), offset: String(offset) });
     return requestJson(`${LB_BASE}/stats/user/${user}/artists?${query.toString()}`, {
-      timeout: 12000,
+      timeout: 15000,
       retries: 3,
       paceListenBrainz: true,
+      signal,
     });
   },
-  getUserStatsRecordings(username, { range = "this_year", count = 10, offset = 0 } = {}) {
+  getUserStatsRecordings(username, { range = "this_year", count = 10, offset = 0, signal } = {}) {
     const user = encodeURIComponent(username.trim());
     const query = new URLSearchParams({ range, count: String(count), offset: String(offset) });
     return requestJson(`${LB_BASE}/stats/user/${user}/recordings?${query.toString()}`, {
-      timeout: 12000,
+      timeout: 15000,
       retries: 3,
       paceListenBrainz: true,
+      signal,
     });
   },
-  getUserStatsReleases(username, { range = "this_year", count = 10, offset = 0 } = {}) {
+  getUserStatsReleases(username, { range = "this_year", count = 10, offset = 0, signal } = {}) {
     const user = encodeURIComponent(username.trim());
     const query = new URLSearchParams({ range, count: String(count), offset: String(offset) });
     return requestJson(`${LB_BASE}/stats/user/${user}/releases?${query.toString()}`, {
-      timeout: 12000,
+      timeout: 15000,
       retries: 3,
       paceListenBrainz: true,
+      signal,
     });
   },
-  getUserListeningActivity(username, { range = "this_year" } = {}) {
+  getUserListeningActivity(username, { range = "this_year", signal } = {}) {
     const user = encodeURIComponent(username.trim());
     const query = new URLSearchParams({ range });
     return requestJson(`${LB_BASE}/stats/user/${user}/listening-activity?${query.toString()}`, {
-      timeout: 12000,
+      timeout: 15000,
       retries: 3,
       paceListenBrainz: true,
+      signal,
     });
   },
-  getRecordingMetadata(recordingMbids, inc = "tag") {
+  getUserDailyActivity(username, { range = "this_year", signal } = {}) {
+    const user = encodeURIComponent(username.trim());
+    const query = new URLSearchParams({ range });
+    return requestJson(`${LB_BASE}/stats/user/${user}/daily-activity?${query.toString()}`, {
+      timeout: 15000,
+      retries: 3,
+      paceListenBrainz: true,
+      signal,
+    });
+  },
+  getRecordingMetadata(recordingMbids, inc = "tag", { signal } = {}) {
     const list = (recordingMbids || []).filter(Boolean).slice(0, 50);
     if (!list.length) return Promise.resolve({});
     const query = new URLSearchParams({
@@ -197,9 +303,10 @@ export const listenbrainz = {
       inc,
     });
     return requestJson(`${LB_BASE}/metadata/recording/?${query.toString()}`, {
-      timeout: 12000,
+      timeout: 15000,
       retries: 3,
       paceListenBrainz: true,
+      signal,
     });
   },
 };

@@ -70,7 +70,10 @@
         <animate-icons name="arrow-left" size="16"></animate-icons>
         <span>Back</span>
       </a>
-      <span id="wrappedFetchStatus" class="wrapped-fetch-status" role="status" aria-live="polite" aria-hidden="true"></span>
+      <div class="wrapped-status-group">
+        <span id="wrappedFetchStatus" class="wrapped-fetch-status" role="status" aria-live="polite" aria-hidden="true"></span>
+        <button id="wrappedRetryBtn" type="button" class="wrapped-retry-btn" hidden>Retry</button>
+      </div>
     </div>
 
     <div id="wrapped-report">

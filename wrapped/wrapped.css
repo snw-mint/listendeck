@@ -1881,6 +1881,12 @@
   gap: 12px;
 }
 
+.wrapped-status-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .wrapped-fetch-status {
   font-size: 0.875rem;
   font-weight: 500;
@@ -1892,6 +1898,23 @@
 
 .wrapped-fetch-status.is-visible {
   opacity: 1;
+}
+
+.wrapped-retry-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: calc(var(--radius) - 6px);
+  border: 1px solid var(--color-border);
+  background-color: var(--color-surface);
+  color: var(--color-text);
+  font-size: 0.8rem;
+  font-weight: 600;
+  transition: border-color 0.2s ease, color 0.2s ease;
+}
+
+.wrapped-retry-btn:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
 }
 
 .wrapped-banner-progress {
