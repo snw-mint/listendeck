@@ -5,6 +5,7 @@ import { initExportBgControls } from "../shared/export-bg.js";
 import { exportAnimatedWrappedCard } from "./wrapped-video.js";
 import {
   addRecentUser,
+  CACHE_TTL_CLOSED,
   CACHE_TTL_WRAPPED,
   getCache,
   setCache,
@@ -14,6 +15,46 @@ const WRAPPED_RANGE = "this_year";
 const FALLBACK_DURATION_MS = 3.5 * 60 * 1000;
 const LISTENS_PAGE_SIZE = 1000;
 const MAX_WRAPPED_PAGES = 50;
+const PRELOAD_HISTORY_PAGES = 6;
+const CROSSFADE_DURATION_MS = 850;
+const WHEEL_LOCK_MS = 620;
+const SKIP_INTRO_STORAGE_KEY = "ld_wrapped_skip_intro";
+const DEFAULT_STAGE_MESH = Object.freeze({
+  c1: "#7c3aed",
+  c2: "#4f46e5",
+  c3: "#d946ef",
+  c4: "#3b82f6",
+  variant: "aurora",
+});
+const TIME_STAGE_MESH = Object.freeze({
+  c1: "#8b5cf6",
+  c2: "#ec4899",
+  c3: "#3b82f6",
+  c4: "#6d28d9",
+  variant: "flare",
+});
+const COMPARE_STAGE_MESH = Object.freeze({
+  c1: "#6366f1",
+  c2: "#3b82f6",
+  c3: "#a855f7",
+  c4: "#ec4899",
+  variant: "horizon",
+});
+const GENRES_STAGE_MESH = Object.freeze({
+  c1: "#a855f7",
+  c2: "#f43f5e",
+  c3: "#f97316",
+  c4: "#4338ca",
+  variant: "drift",
+});
+const FINALE_STAGE_MESH = Object.freeze({
+  c1: "#7c3aed",
+  c2: "#ec4899",
+  c3: "#6366f1",
+  c4: "#3b82f6",
+  variant: "horizon",
+});
+const SILENT_WAV_URI = "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
 const SERVICE_LOGOS = {
   listendeck: `<span class="story-service-wordmark">listendeck<span class="logo-dot">.</span></span>`,
@@ -25,12 +66,40 @@ const SERVICE_LOGOS = {
 };
 
 const lastValidResults = new Map();
-const EXPORT_UNLOCK_DELAY_MS = 450;
+const sessionTrackPreviews = new Map();
+const cachedAudioObjectUrls = new Map();
+const cachedCoverPalettes = new Map();
+const EXPORT_UNLOCK_DELAY_MS = 300;
 let currentWrappedData = null;
 let customArtistImage = null;
 let exportUnlockTimer = null;
 let activeEnrichAbort = null;
 let activeUsername = "";
+let preparedRecap = null;
+let openExportSettingsModal = null;
+
+function waitDelay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function isIntroSkippedForever() {
+  try {
+    return localStorage.getItem(SKIP_INTRO_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function markIntroSkippedForever() {
+  try {
+    localStorage.setItem(SKIP_INTRO_STORAGE_KEY, "1");
+  } catch {
+  }
+}
+
+function getTrackLookupKey(title, artist) {
+  return `${String(title || "").toLowerCase().trim()}::${String(artist || "").toLowerCase().trim()}`;
+}
 
 function getWrappedCacheKey(username, year) {
   return `wrapped:v3:${username.toLowerCase()}:${WRAPPED_RANGE}:${year}`;
@@ -52,32 +121,34 @@ function formatListenBrainzError(err, username) {
   return "Unable to reach ListenBrainz. Please try again.";
 }
 
-function setExportButtonLocked(locked) {
-  const btn = document.getElementById("export-wrapped-btn");
-  if (!btn) return;
+function setActionButtonsLocked(locked) {
   clearTimeout(exportUnlockTimer);
   exportUnlockTimer = null;
-  btn.disabled = locked;
+  const exportBtn = document.getElementById("export-wrapped-btn");
+  const playBtn = document.getElementById("play-wrapped-btn");
+  if (exportBtn) exportBtn.disabled = locked;
+  if (playBtn) playBtn.disabled = locked;
 }
 
-function scheduleExportUnlock(data) {
-  const btn = document.getElementById("export-wrapped-btn");
-  if (!btn) return;
+function scheduleActionButtonsUnlock(wrappedRecord) {
   clearTimeout(exportUnlockTimer);
   exportUnlockTimer = null;
-  const hasData = Boolean(
-    data &&
-      ((data.artists && data.artists.length > 0) ||
-        (data.tracks && data.tracks.length > 0) ||
-        (data.albums && data.albums.length > 0))
+  const hasContent = Boolean(
+    wrappedRecord &&
+      ((wrappedRecord.artists && wrappedRecord.artists.length > 0) ||
+        (wrappedRecord.tracks && wrappedRecord.tracks.length > 0) ||
+        (wrappedRecord.albums && wrappedRecord.albums.length > 0))
   );
-  if (!hasData) {
-    btn.disabled = true;
+  if (!hasContent) {
+    setActionButtonsLocked(true);
     return;
   }
   exportUnlockTimer = setTimeout(() => {
-    if (currentWrappedData === data) {
-      btn.disabled = false;
+    if (currentWrappedData === wrappedRecord) {
+      const exportBtn = document.getElementById("export-wrapped-btn");
+      const playBtn = document.getElementById("play-wrapped-btn");
+      if (exportBtn) exportBtn.disabled = false;
+      if (playBtn) playBtn.disabled = false;
     }
   }, EXPORT_UNLOCK_DELAY_MS);
 }
@@ -181,16 +252,31 @@ async function estimateYearPages(username, signal) {
   return 0;
 }
 
-async function fetchYearListens(username, startTs, endTs, { knownTotal = 0, onProgress, signal } = {}) {
-  const collected = [];
-  const seen = new Set();
-  let cursorMaxTs = endTs;
+async function fetchYearListens(
+  username,
+  startTs,
+  endTs,
+  {
+    knownTotal = 0,
+    maxPages = MAX_WRAPPED_PAGES,
+    startPage = 1,
+    startCursorMaxTs = endTs,
+    initialCollected = null,
+    initialSeen = null,
+    onProgress,
+    signal,
+  } = {}
+) {
+  const collected = initialCollected ? [...initialCollected] : [];
+  const seen = initialSeen ? new Set(initialSeen) : new Set();
+  let cursorMaxTs = startCursorMaxTs;
   let totalPages = knownTotal > 0
     ? Math.max(1, Math.min(MAX_WRAPPED_PAGES, Math.ceil(knownTotal / LISTENS_PAGE_SIZE)))
     : await estimateYearPages(username, signal);
   let completed = false;
+  const lastAllowedPage = Math.min(MAX_WRAPPED_PAGES, startPage + maxPages - 1);
 
-  for (let page = 1; page <= MAX_WRAPPED_PAGES; page++) {
+  for (let page = startPage; page <= lastAllowedPage; page++) {
     if (totalPages > 0 && page > totalPages) totalPages = page;
     onProgress?.(page, totalPages);
 
@@ -225,7 +311,13 @@ async function fetchYearListens(username, startTs, endTs, { knownTotal = 0, onPr
     cursorMaxTs = oldestTs;
   }
 
-  return { listens: collected, completed };
+  return {
+    listens: collected,
+    completed,
+    nextCursorMaxTs: cursorMaxTs,
+    nextPage: lastAllowedPage + 1,
+    seen,
+  };
 }
 
 function getListenDurationMs(listen) {
@@ -430,38 +522,6 @@ function aggregateListens(listens, elapsedDays) {
   };
 }
 
-function renderSkeleton(container, withSub = true) {
-  const widths = [145, 165, 130, 155, 140, 170, 125, 150, 135];
-  const topHtml = `
-    <div class="chart-item top-1 is-skeleton">
-      <div class="top1-skeleton-bg skeleton"></div>
-      <div class="text-content">
-        <span class="skeleton skeleton-text" style="width: 150px; height: 20px;"></span>
-        <span class="skeleton skeleton-text" style="width: 100px; height: 14px; margin-top: 8px;"></span>
-      </div>
-    </div>
-  `;
-  const rows = widths
-    .map((w, idx) => {
-      const rank = idx + 2;
-      const subHtml = withSub
-        ? `<span class="skeleton skeleton-text" style="width: ${Math.round(w * 0.65)}px; height: 11px; margin-top: 4px;"></span>`
-        : "";
-      return `
-        <div class="chart-item">
-          <span class="chart-rank">#${rank}</span>
-          <div class="chart-row-text">
-            <span class="skeleton skeleton-text" style="width: ${w}px; height: 14px;"></span>
-            ${subHtml}
-          </div>
-          <span class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-        </div>
-      `;
-    })
-    .join("");
-  container.innerHTML = topHtml + rows;
-}
-
 function attachImageFadeIn(imgEl, onReveal) {
   if (!imgEl) return;
   imgEl.classList.remove("is-loaded");
@@ -505,7 +565,7 @@ function renderWrappedList(container, items, { allowImageUpload = false } = {}) 
 
   const top1Html = `
     <div class="chart-item top-1">
-      ${effectiveCover ? `<div class="top1-skeleton-bg skeleton"></div><img class="top1-image" src="${escapeHtml(effectiveCover)}" alt="" crossorigin="anonymous" />` : ""}
+      ${effectiveCover ? `<img class="top1-image" src="${escapeHtml(effectiveCover)}" alt="" crossorigin="anonymous" />` : ""}
       ${uploadActionsHtml}
       <div class="text-content">
         <span>${escapeHtml(first.title)}</span>
@@ -533,11 +593,8 @@ function renderWrappedList(container, items, { allowImageUpload = false } = {}) 
 
   container.innerHTML = top1Html + restHtml;
   const top1Img = container.querySelector(".top1-image");
-  const top1Bg = container.querySelector(".top1-skeleton-bg");
   if (top1Img) {
-    attachImageFadeIn(top1Img, () => {
-      top1Bg?.remove();
-    });
+    attachImageFadeIn(top1Img);
   }
 
   if (allowImageUpload) {
@@ -550,6 +607,7 @@ function renderWrappedList(container, items, { allowImageUpload = false } = {}) 
     });
     document.getElementById("artistResetBtn")?.addEventListener("click", () => {
       customArtistImage = null;
+      preparedRecap = null;
       if (currentWrappedData) applyWrappedToDom(currentWrappedData);
     });
   }
@@ -592,17 +650,25 @@ async function resolveAlbumCover(albumTitle, artistName, caaReleaseMbid, caaId) 
 
 async function resolveTrackCover(topTrack) {
   const { title, subtitle, releaseName, caaReleaseMbid, caaId } = topTrack;
+  const lookupKey = getTrackLookupKey(title, subtitle);
 
   if (releaseName) {
     try {
       const trackRes = await deezer.search("track", `${title} ${subtitle}`, 10);
       const trackItems = trackRes?.data || [];
+      const previewSource = trackItems.find((entry) => entry?.preview);
+      if (previewSource?.preview) {
+        sessionTrackPreviews.set(lookupKey, previewSource.preview);
+      }
       const targetAlbum = normalizeMatch(releaseName);
       const albumMatchedTrack = trackItems.find((t) => {
         const alb = normalizeMatch(t.album?.title);
         return alb && (alb === targetAlbum || alb.includes(targetAlbum) || targetAlbum.includes(alb));
       });
       if (albumMatchedTrack) {
+        if (albumMatchedTrack.preview) {
+          sessionTrackPreviews.set(lookupKey, albumMatchedTrack.preview);
+        }
         const cover = albumMatchedTrack.album?.cover_xl || albumMatchedTrack.album?.cover_big || albumMatchedTrack.album?.cover_medium || "";
         if (cover) return cover;
       }
@@ -619,8 +685,65 @@ async function resolveTrackCover(topTrack) {
 
   try {
     const res = await deezer.search("track", `${title} ${subtitle}`, 5);
-    const first = res?.data?.[0];
+    const trackItems = res?.data || [];
+    const first = trackItems[0];
+    const previewItem = trackItems.find((entry) => entry?.preview);
+    if (previewItem?.preview) {
+      sessionTrackPreviews.set(lookupKey, previewItem.preview);
+    }
     return first?.album?.cover_xl || first?.album?.cover_big || first?.album?.cover_medium || "";
+  } catch {
+    return "";
+  }
+}
+
+async function resolveTrackPreviewUrl(title, artist) {
+  if (!title) return "";
+  const lookupKey = getTrackLookupKey(title, artist);
+  const existing = sessionTrackPreviews.get(lookupKey);
+  if (existing) return existing;
+
+  try {
+    const res = await deezer.search("track", `${title} ${artist || ""}`.trim(), 6);
+    const trackResults = res?.data || [];
+    const targetTitle = normalizeMatch(title);
+    const targetArtist = normalizeMatch(artist);
+    const exactMatch = trackResults.find(
+      (candidate) =>
+        candidate?.preview &&
+        normalizeMatch(candidate.title) === targetTitle &&
+        (!targetArtist || normalizeMatch(candidate.artist?.name).includes(targetArtist))
+    );
+    const fallbackMatch = trackResults.find((candidate) => candidate?.preview);
+    const previewUrl = exactMatch?.preview || fallbackMatch?.preview || "";
+    if (previewUrl) {
+      sessionTrackPreviews.set(lookupKey, previewUrl);
+    }
+    return previewUrl;
+  } catch {
+    return "";
+  }
+}
+
+async function resolveArtistPreviewUrl(artistName) {
+  if (!artistName) return "";
+  const lookupKey = `artist::${artistName.toLowerCase().trim()}`;
+  const existing = sessionTrackPreviews.get(lookupKey);
+  if (existing) return existing;
+
+  try {
+    const res = await deezer.search("track", artistName, 6);
+    const trackResults = res?.data || [];
+    const targetArtist = normalizeMatch(artistName);
+    const artistMatch = trackResults.find(
+      (candidate) => candidate?.preview && normalizeMatch(candidate.artist?.name) === targetArtist
+    );
+    const fallbackMatch = trackResults.find((candidate) => candidate?.preview);
+    const previewUrl = artistMatch?.preview || fallbackMatch?.preview || "";
+    if (previewUrl) {
+      sessionTrackPreviews.set(lookupKey, previewUrl);
+    }
+    return previewUrl;
   } catch {
     return "";
   }
@@ -678,16 +801,20 @@ function resolveClubFromDailyActivity(dailyActivity) {
   return resolveListeningClub(hourBuckets);
 }
 
-async function fetchStatsSnapshot(username, windowInfo) {
+async function fetchStatsSnapshot(username, windowInfo, onProgressStep) {
+  onProgressStep?.("Fetching top artists", 0.14);
   updateLoadingProgress({ visible: true, current: 1, total: 4, label: "Loading stats" });
   const artistsRes = await listenbrainz.getUserStatsArtists(username, { range: WRAPPED_RANGE, count: 10 });
 
+  onProgressStep?.("Fetching top tracks", 0.22);
   updateLoadingProgress({ visible: true, current: 2, total: 4, label: "Loading stats" });
   const recordingsRes = await listenbrainz.getUserStatsRecordings(username, { range: WRAPPED_RANGE, count: 25 });
 
+  onProgressStep?.("Fetching top albums", 0.3);
   updateLoadingProgress({ visible: true, current: 3, total: 4, label: "Loading stats" });
   const releasesRes = await listenbrainz.getUserStatsReleases(username, { range: WRAPPED_RANGE, count: 10 });
 
+  onProgressStep?.("Fetching listening activity", 0.36);
   updateLoadingProgress({ visible: true, current: 4, total: 4, label: "Loading stats" });
   const activityRes = await listenbrainz.getUserListeningActivity(username, { range: WRAPPED_RANGE });
 
@@ -824,14 +951,15 @@ function buildWrappedPayload(windowInfo, aggregated, covers) {
   };
 }
 
-async function fetchWrappedData(username) {
+async function fetchWrappedData(username, { onProgressStep } = {}) {
   const windowInfo = getYearWindow();
   const cacheKey = getWrappedCacheKey(username, windowInfo.year);
   const cached = getCache(cacheKey);
   if (cached) return { data: cached, fromCache: true };
 
-  const statsSnapshot = await fetchStatsSnapshot(username, windowInfo);
+  const statsSnapshot = await fetchStatsSnapshot(username, windowInfo, onProgressStep);
   if (statsSnapshot) {
+    onProgressStep?.("Resolving lead artwork", 0.41);
     const covers = await resolveTopCoversAndVibe(
       statsSnapshot.artists,
       statsSnapshot.tracks,
@@ -842,10 +970,14 @@ async function fetchWrappedData(username) {
     return { data, fromCache: false };
   }
 
+  onProgressStep?.("Fetching listening history", 0.25);
   updateLoadingProgress({ visible: true, current: 1, total: 0, label: "Fetching listens" });
   const { listens, completed } = await fetchYearListens(username, windowInfo.startTs, windowInfo.endTs, {
     onProgress: (current, total) => {
       updateLoadingProgress({ visible: true, current, total, label: "Fetching listens" });
+      if (total > 0) {
+        onProgressStep?.("Fetching listening history", 0.22 + (current / total) * 0.2);
+      }
     },
   });
 
@@ -864,128 +996,128 @@ async function fetchWrappedData(username) {
   return { data, fromCache: false };
 }
 
-function setObsessionLoading(active) {
-  const obsessionEl = document.getElementById("userObsession");
-  if (!obsessionEl) return;
-  obsessionEl.classList.toggle("skeleton", active);
-  obsessionEl.classList.toggle("skeleton-text", active);
-  if (active) {
-    obsessionEl.textContent = "";
-    obsessionEl.removeAttribute("title");
-  }
-}
-
-function updateStatsDom(data) {
-  setStatsSkeleton(false);
-
-  document.getElementById("userScrobbles").textContent = data.stats.listens;
+function updateStatsDom(wrappedRecord) {
+  document.getElementById("userScrobbles").textContent = wrappedRecord.stats.listens;
   const minutesEl = document.getElementById("userMinutes");
-  minutesEl.textContent = data.stats.minutes;
-  if (data.stats.minutesExact) {
+  minutesEl.textContent = wrappedRecord.stats.minutes;
+  if (wrappedRecord.stats.minutesExact) {
     minutesEl.removeAttribute("title");
   } else {
     minutesEl.setAttribute("title", "Estimated from listen count");
   }
 
   const obsessionEl = document.getElementById("userObsession");
-  if (activeEnrichAbort && !data.stats.obsessionTrack) {
-    setObsessionLoading(true);
+  const obsessionName = wrappedRecord.stats.obsessionTrack || wrappedRecord.stats.obsession || "—";
+  obsessionEl.textContent = obsessionName;
+  if (wrappedRecord.stats.obsessionTrack) {
+    const fullTitle = wrappedRecord.stats.obsessionArtist
+      ? `${wrappedRecord.stats.obsessionTrack} · ${wrappedRecord.stats.obsessionArtist}`
+      : wrappedRecord.stats.obsessionTrack;
+    obsessionEl.setAttribute("title", fullTitle);
   } else {
-    setObsessionLoading(false);
-    const obsessionName = data.stats.obsessionTrack || data.stats.obsession || "—";
-    obsessionEl.textContent = obsessionName;
-    if (data.stats.obsessionTrack) {
-      const fullTitle = data.stats.obsessionArtist
-        ? `${data.stats.obsessionTrack} · ${data.stats.obsessionArtist}`
-        : data.stats.obsessionTrack;
-      obsessionEl.setAttribute("title", fullTitle);
+    obsessionEl.removeAttribute("title");
+  }
+
+  document.getElementById("userDailyAvg").textContent = wrappedRecord.stats.dailyAvg;
+  document.getElementById("userVibe").textContent = wrappedRecord.stats.vibe;
+}
+
+function applyAggregatedHistory(wrappedRecord, aggregated, completed) {
+  if (aggregated.totalListens > 0) {
+    if (completed || aggregated.totalMinutes > wrappedRecord.stats.totalMinutes) {
+      wrappedRecord.stats.totalMinutes = aggregated.totalMinutes;
+      wrappedRecord.stats.totalHours = Math.round(aggregated.totalMinutes / 60);
+      wrappedRecord.stats.minutes = formatNumber(aggregated.totalMinutes);
+      wrappedRecord.stats.minutesExact = completed;
+    }
+    wrappedRecord.stats.club = aggregated.club;
+    if (aggregated.totalListens > wrappedRecord.stats.totalListens) {
+      wrappedRecord.stats.totalListens = aggregated.totalListens;
+      wrappedRecord.stats.listens = formatNumber(aggregated.totalListens);
+      wrappedRecord.stats.dailyAvg = formatNumber(aggregated.dailyAvg);
     }
   }
 
-  document.getElementById("userDailyAvg").textContent = data.stats.dailyAvg;
-  document.getElementById("userVibe").textContent = data.stats.vibe;
+  const obsession = aggregated.obsession;
+  if (obsession) {
+    const matchesTop =
+      wrappedRecord.tracks[0] &&
+      obsession.title.toLowerCase() === wrappedRecord.tracks[0].title.toLowerCase() &&
+      obsession.artist.toLowerCase() === wrappedRecord.tracks[0].subtitle.toLowerCase();
+    wrappedRecord.stats.obsession = obsession.title;
+    wrappedRecord.stats.obsessionTrack = obsession.title;
+    wrappedRecord.stats.obsessionArtist = obsession.artist;
+    wrappedRecord.stats.obsessionDays = obsession.days;
+    wrappedRecord.stats.obsessionPlays = obsession.plays;
+    wrappedRecord.stats.obsessionReleaseName = obsession.releaseName;
+    wrappedRecord.stats.obsessionCaaReleaseMbid = obsession.caaReleaseMbid;
+    wrappedRecord.stats.obsessionCaaId = obsession.caaId;
+    if (matchesTop && wrappedRecord.tracks[0].cover) {
+      wrappedRecord.stats.obsessionCover = wrappedRecord.tracks[0].cover;
+    }
+  }
 }
 
-async function enrichWrappedWithHistory(username, data) {
+async function enrichWrappedWithHistory(username, wrappedRecord, { resumeState = null, showBanner = true } = {}) {
   activeEnrichAbort?.abort();
   const controller = new AbortController();
   activeEnrichAbort = controller;
   const windowInfo = getYearWindow();
 
-  setObsessionLoading(true);
-  updateLoadingProgress({
-    visible: true,
-    current: 1,
-    total: Math.max(1, Math.min(MAX_WRAPPED_PAGES, Math.ceil((data.stats.totalListens || 0) / LISTENS_PAGE_SIZE))),
-    label: "Syncing history",
-  });
+  if (showBanner) {
+    updateLoadingProgress({
+      visible: true,
+      current: resumeState?.nextPage || 1,
+      total: Math.max(
+        1,
+        Math.min(MAX_WRAPPED_PAGES, Math.ceil((wrappedRecord.stats.totalListens || 0) / LISTENS_PAGE_SIZE))
+      ),
+      label: "Syncing history",
+    });
+  }
 
   try {
     const { listens, completed } = await fetchYearListens(username, windowInfo.startTs, windowInfo.endTs, {
-      knownTotal: data.stats.totalListens || 0,
+      knownTotal: wrappedRecord.stats.totalListens || 0,
+      startPage: resumeState?.nextPage || 1,
+      startCursorMaxTs: resumeState?.nextCursorMaxTs ?? windowInfo.endTs,
+      initialCollected: resumeState?.listens || null,
+      initialSeen: resumeState?.seen || null,
       signal: controller.signal,
       onProgress: (current, total) => {
-        updateLoadingProgress({ visible: true, current, total, label: "Syncing history" });
+        if (showBanner) {
+          updateLoadingProgress({ visible: true, current, total, label: "Syncing history" });
+        }
       },
     });
-    if (controller.signal.aborted || currentWrappedData !== data) return;
+    if (controller.signal.aborted || currentWrappedData !== wrappedRecord) return;
 
     const aggregated = aggregateListens(listens, windowInfo.elapsedDays);
-    if (aggregated.totalListens > 0) {
-      if (completed || aggregated.totalMinutes > data.stats.totalMinutes) {
-        data.stats.totalMinutes = aggregated.totalMinutes;
-        data.stats.totalHours = Math.round(aggregated.totalMinutes / 60);
-        data.stats.minutes = formatNumber(aggregated.totalMinutes);
-        data.stats.minutesExact = completed;
-      }
-      data.stats.club = aggregated.club;
-      if (aggregated.totalListens > data.stats.totalListens) {
-        data.stats.totalListens = aggregated.totalListens;
-        data.stats.listens = formatNumber(aggregated.totalListens);
-        data.stats.dailyAvg = formatNumber(aggregated.dailyAvg);
-      }
-    }
-
-    const obsession = aggregated.obsession;
-    if (obsession) {
-      const matchesTop =
-        data.tracks[0] &&
-        obsession.title.toLowerCase() === data.tracks[0].title.toLowerCase() &&
-        obsession.artist.toLowerCase() === data.tracks[0].subtitle.toLowerCase();
-      data.stats.obsession = obsession.title;
-      data.stats.obsessionTrack = obsession.title;
-      data.stats.obsessionArtist = obsession.artist;
-      data.stats.obsessionDays = obsession.days;
-      data.stats.obsessionPlays = obsession.plays;
-      data.stats.obsessionReleaseName = obsession.releaseName;
-      data.stats.obsessionCaaReleaseMbid = obsession.caaReleaseMbid;
-      data.stats.obsessionCaaId = obsession.caaId;
-      if (matchesTop && data.tracks[0].cover) {
-        data.stats.obsessionCover = data.tracks[0].cover;
-      }
-    }
-
-    data.isEnriched = true;
+    applyAggregatedHistory(wrappedRecord, aggregated, completed);
+    wrappedRecord.isEnriched = true;
     if (activeEnrichAbort === controller) {
       activeEnrichAbort = null;
     }
-    persistWrappedCache(username, data);
-    updateStatsDom(data);
-    updateLoadingProgress({ visible: false });
+    persistWrappedCache(username, wrappedRecord);
+    updateStatsDom(wrappedRecord);
+    if (showBanner) {
+      updateLoadingProgress({ visible: false });
+    }
   } catch (err) {
-    if (controller.signal.aborted || currentWrappedData !== data) return;
+    if (controller.signal.aborted || currentWrappedData !== wrappedRecord) return;
     if (err?.status === 404) {
       window.location.replace(`/wrapped/?not_found=${encodeURIComponent(username)}`);
       return;
     }
-    setObsessionLoading(false);
-    document.getElementById("userObsession").textContent = data.stats.obsessionTrack || "—";
-    updateLoadingProgress({
-      visible: true,
-      text: "History unavailable",
-      showBar: false,
-      showRetry: true,
-    });
+    document.getElementById("userObsession").textContent = wrappedRecord.stats.obsessionTrack || "—";
+    if (showBanner) {
+      updateLoadingProgress({
+        visible: true,
+        text: "History unavailable",
+        showBar: false,
+        showRetry: true,
+      });
+    }
   } finally {
     if (activeEnrichAbort === controller) {
       activeEnrichAbort = null;
@@ -993,25 +1125,11 @@ async function enrichWrappedWithHistory(username, data) {
   }
 }
 
-function setStatsSkeleton(active) {
-  const ids = ["userScrobbles", "userMinutes", "userObsession", "userDailyAvg", "userVibe"];
-  ids.forEach((id) => {
-    const el = document.getElementById(id);
-    if (!el) return;
-    el.classList.toggle("skeleton", active);
-    el.classList.toggle("skeleton-text", active);
-    if (active) {
-      el.textContent = "";
-      el.removeAttribute("title");
-    }
-  });
-}
+function applyWrappedToDom(wrappedRecord) {
+  currentWrappedData = wrappedRecord;
+  updateStatsDom(wrappedRecord);
 
-function applyWrappedToDom(data) {
-  currentWrappedData = data;
-  updateStatsDom(data);
-
-  const effectiveHero = customArtistImage || data.heroCover;
+  const effectiveHero = customArtistImage || wrappedRecord.heroCover;
   const artistCoverEl = document.getElementById("artistCover");
   if (artistCoverEl) {
     if (effectiveHero) {
@@ -1024,9 +1142,9 @@ function applyWrappedToDom(data) {
     }
   }
 
-  renderWrappedList(document.getElementById("listTopArtists"), data.artists, { allowImageUpload: true });
-  renderWrappedList(document.getElementById("listTopTracks"), data.tracks);
-  renderWrappedList(document.getElementById("listTopAlbums"), data.albums);
+  renderWrappedList(document.getElementById("listTopArtists"), wrappedRecord.artists, { allowImageUpload: true });
+  renderWrappedList(document.getElementById("listTopTracks"), wrappedRecord.tracks);
+  renderWrappedList(document.getElementById("listTopAlbums"), wrappedRecord.albums);
 }
 
 function initArtistImageUpload() {
@@ -1040,6 +1158,7 @@ function initArtistImageUpload() {
     reader.onload = () => {
       if (typeof reader.result !== "string") return;
       customArtistImage = reader.result;
+      preparedRecap = null;
       if (currentWrappedData) {
         applyWrappedToDom(currentWrappedData);
       }
@@ -1054,12 +1173,40 @@ function initLandingForm() {
   const pill = document.getElementById("wrapped-input-pill");
   const errorEl = document.getElementById("wrapped-error");
   const submitBtn = document.getElementById("wrapped-submit-btn");
+  const bubbleOverlay = document.getElementById("wrappedBubbleTransition");
+  const bubbleLabel = document.getElementById("wrappedBubbleLabel");
   if (!form || !input) return;
 
   const setError = (msg) => {
     if (errorEl) errorEl.textContent = msg || "";
     pill?.classList.toggle("has-error", Boolean(msg));
   };
+
+  const expandBubbleFromButton = (username) => {
+    if (!bubbleOverlay) return;
+    const anchorEl = submitBtn || form;
+    const rect = anchorEl.getBoundingClientRect();
+    const originX = Math.round(rect.left + rect.width / 2);
+    const originY = Math.round(rect.top + rect.height / 2);
+    bubbleOverlay.style.setProperty("--bubble-x", `${originX}px`);
+    bubbleOverlay.style.setProperty("--bubble-y", `${originY}px`);
+    if (bubbleLabel) {
+      bubbleLabel.textContent = `Checking @${username}`;
+    }
+    bubbleOverlay.classList.add("is-expanding");
+  };
+
+  const collapseBubble = () => {
+    bubbleOverlay?.classList.remove("is-expanding");
+  };
+
+  window.addEventListener("pageshow", () => {
+    collapseBubble();
+    if (submitBtn) {
+      submitBtn.disabled = false;
+      submitBtn.textContent = "Generate";
+    }
+  });
 
   const params = new URLSearchParams(window.location.search);
   const notFoundUser = (params.get("not_found") || "").trim();
@@ -1076,21 +1223,37 @@ function initLandingForm() {
     if (!user) return;
 
     setError("");
+    const useFullscreenTransition = !isIntroSkippedForever() && Boolean(bubbleOverlay);
     if (submitBtn) {
       submitBtn.disabled = true;
-      submitBtn.textContent = "Checking...";
+      if (!useFullscreenTransition) {
+        submitBtn.textContent = "Checking...";
+      }
     }
 
-    try {
+    if (useFullscreenTransition) {
+      expandBubbleFromButton(user);
+    }
+
+    const verifyUser = async () => {
       const userCacheKey = `user_ok:${user.toLowerCase()}`;
       if (!getCache(userCacheKey)) {
         await listenbrainz.getUserCount(user);
         setCache(userCacheKey, true, CACHE_TTL_WRAPPED);
       }
+    };
+
+    try {
+      if (useFullscreenTransition) {
+        await Promise.all([verifyUser(), waitDelay(560)]);
+      } else {
+        await verifyUser();
+      }
       addRecentUser("wrapped", user);
       trackEvent(EVENTS.SEARCH_SUBMIT, { tool: "wrapped" });
       window.location.href = `/wrapped/result.html?user=${encodeURIComponent(user)}`;
     } catch (err) {
+      collapseBubble();
       setError(formatListenBrainzError(err, user));
       if (submitBtn) {
         submitBtn.disabled = false;
@@ -1100,7 +1263,20 @@ function initLandingForm() {
   });
 }
 
-async function loadWrapped(username) {
+function setReportPendingState(pending, statusText = "Loading your Wrapped") {
+  const reportEl = document.getElementById("wrapped-report");
+  const inlineLoader = document.getElementById("wrappedInlineLoader");
+  const inlineText = document.getElementById("wrappedInlineLoaderText");
+  reportEl?.classList.toggle("is-pending", pending);
+  if (inlineLoader) {
+    inlineLoader.hidden = !pending;
+  }
+  if (inlineText && statusText) {
+    inlineText.textContent = statusText;
+  }
+}
+
+async function loadDirectResults(username) {
   const listArtists = document.getElementById("listTopArtists");
   const listTracks = document.getElementById("listTopTracks");
   const listAlbums = document.getElementById("listTopAlbums");
@@ -1108,23 +1284,21 @@ async function loadWrapped(username) {
 
   activeEnrichAbort?.abort();
   currentWrappedData = null;
-  setExportButtonLocked(true);
-  setStatsSkeleton(true);
+  preparedRecap = null;
+  setActionButtonsLocked(true);
   updateLoadingProgress({ visible: false });
-
-  renderSkeleton(listArtists, false);
-  renderSkeleton(listTracks, true);
-  renderSkeleton(listAlbums, true);
+  setReportPendingState(true, "Loading your Wrapped");
 
   try {
-    const { data } = await fetchWrappedData(username);
-    lastValidResults.set(memoryKey, data);
-    applyWrappedToDom(data);
-    scheduleExportUnlock(data);
+    const { data: wrappedRecord } = await fetchWrappedData(username);
+    lastValidResults.set(memoryKey, wrappedRecord);
+    applyWrappedToDom(wrappedRecord);
+    setReportPendingState(false);
+    scheduleActionButtonsUnlock(wrappedRecord);
     updateLoadingProgress({ visible: false });
 
-    if (!data.isEnriched) {
-      enrichWrappedWithHistory(username, data);
+    if (!wrappedRecord.isEnriched) {
+      enrichWrappedWithHistory(username, wrappedRecord);
     }
   } catch (err) {
     if (err?.status === 404) {
@@ -1134,12 +1308,13 @@ async function loadWrapped(username) {
     const fallback = lastValidResults.get(memoryKey);
     if (fallback) {
       applyWrappedToDom(fallback);
-      scheduleExportUnlock(fallback);
+      setReportPendingState(false);
+      scheduleActionButtonsUnlock(fallback);
       updateLoadingProgress({ visible: false });
       return;
     }
-    setExportButtonLocked(true);
-    setStatsSkeleton(false);
+    setReportPendingState(false);
+    setActionButtonsLocked(true);
     document.getElementById("userScrobbles").textContent = "—";
     document.getElementById("userMinutes").textContent = "—";
     document.getElementById("userObsession").textContent = "—";
@@ -1238,10 +1413,10 @@ function persistWrappedCache(username, data) {
   setCache(getWrappedCacheKey(username, year), data, CACHE_TTL_WRAPPED);
 }
 
-async function ensureTopFiveCovers(type, data, username) {
+async function ensureTopFiveCovers(type, data, username, limit = 5) {
   let updated = false;
   if (type === "top_artists") {
-    const items = data.artists.slice(0, 5);
+    const items = data.artists.slice(0, limit);
     await Promise.all(
       items.map(async (item) => {
         if (item.cover) return;
@@ -1250,7 +1425,7 @@ async function ensureTopFiveCovers(type, data, username) {
       })
     );
   } else if (type === "top_songs") {
-    const items = data.tracks.slice(0, 5);
+    const items = data.tracks.slice(0, limit);
     await Promise.all(
       items.map(async (item) => {
         if (item.cover) return;
@@ -1259,7 +1434,7 @@ async function ensureTopFiveCovers(type, data, username) {
       })
     );
   } else if (type === "top_albums") {
-    const items = data.albums.slice(0, 5);
+    const items = data.albums.slice(0, limit);
     await Promise.all(
       items.map(async (item) => {
         if (item.cover) return;
@@ -1663,6 +1838,8 @@ function initExportModal(username) {
     settingsModal.classList.add("show");
   };
 
+  openExportSettingsModal = openModal;
+
   const closeModal = () => {
     settingsModal.classList.remove("show");
   };
@@ -1924,6 +2101,1784 @@ function initExportModal(username) {
   });
 }
 
+function rgbToHsl(red, green, blue) {
+  const r = red / 255;
+  const g = green / 255;
+  const b = blue / 255;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const lightness = (max + min) / 2;
+  if (max === min) {
+    return { hue: 0, saturation: 0, lightness };
+  }
+  const delta = max - min;
+  const saturation = lightness > 0.5 ? delta / (2 - max - min) : delta / (max + min);
+  let hue = 0;
+  if (max === r) {
+    hue = ((g - b) / delta + (g < b ? 6 : 0)) * 60;
+  } else if (max === g) {
+    hue = ((b - r) / delta + 2) * 60;
+  } else {
+    hue = ((r - g) / delta + 4) * 60;
+  }
+  return { hue, saturation, lightness };
+}
+
+function hslToHex(hue, saturation, lightness) {
+  const chroma = (1 - Math.abs(2 * lightness - 1)) * saturation;
+  const prime = (((hue % 360) + 360) % 360) / 60;
+  const secondary = chroma * (1 - Math.abs((prime % 2) - 1));
+  let r1 = 0;
+  let g1 = 0;
+  let b1 = 0;
+
+  if (prime < 1) {
+    r1 = chroma;
+    g1 = secondary;
+  } else if (prime < 2) {
+    r1 = secondary;
+    g1 = chroma;
+  } else if (prime < 3) {
+    g1 = chroma;
+    b1 = secondary;
+  } else if (prime < 4) {
+    g1 = secondary;
+    b1 = chroma;
+  } else if (prime < 5) {
+    r1 = secondary;
+    b1 = chroma;
+  } else {
+    r1 = chroma;
+    b1 = secondary;
+  }
+
+  const offset = lightness - chroma / 2;
+  const toHex = (channel) =>
+    Math.round(Math.max(0, Math.min(255, (channel + offset) * 255)))
+      .toString(16)
+      .padStart(2, "0");
+
+  return `#${toHex(r1)}${toHex(g1)}${toHex(b1)}`;
+}
+
+let staticNoiseReady = false;
+
+function ensureStageNoiseTexture() {
+  if (staticNoiseReady) return;
+  staticNoiseReady = true;
+  try {
+    const tileSize = 96;
+    const tileCanvas = document.createElement("canvas");
+    tileCanvas.width = tileSize;
+    tileCanvas.height = tileSize;
+    const ctx = tileCanvas.getContext("2d");
+    const imgData = ctx.createImageData(tileSize, tileSize);
+    const pixels = imgData.data;
+    for (let i = 0; i < pixels.length; i += 4) {
+      const grain = Math.floor(Math.random() * 256);
+      pixels[i] = grain;
+      pixels[i + 1] = grain;
+      pixels[i + 2] = grain;
+      pixels[i + 3] = 255;
+    }
+    ctx.putImageData(imgData, 0, 0);
+    document.documentElement.style.setProperty(
+      "--stage-noise-url",
+      `url("${tileCanvas.toDataURL("image/png")}")`
+    );
+  } catch {
+  }
+}
+
+function extractPaletteFromImage(loadedImage, variant = "flare") {
+  try {
+    const sampleSize = 28;
+    const probeCanvas = document.createElement("canvas");
+    probeCanvas.width = sampleSize;
+    probeCanvas.height = sampleSize;
+    const ctx = probeCanvas.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(loadedImage, 0, 0, sampleSize, sampleSize);
+    const pixels = ctx.getImageData(0, 0, sampleSize, sampleSize).data;
+
+    const hueBuckets = Array.from({ length: 12 }, (_, index) => ({
+      index,
+      weight: 0,
+      sinSum: 0,
+      cosSum: 0,
+      satSum: 0,
+      lightSum: 0,
+    }));
+
+    for (let idx = 0; idx < pixels.length; idx += 4) {
+      if (pixels[idx + 3] < 180) continue;
+      const { hue, saturation, lightness } = rgbToHsl(pixels[idx], pixels[idx + 1], pixels[idx + 2]);
+      if (saturation < 0.16 || lightness < 0.12 || lightness > 0.89) continue;
+
+      const weight = saturation * (1 - Math.abs(lightness - 0.52));
+      if (weight <= 0.03) continue;
+      const bucketIndex = Math.min(11, Math.floor(hue / 30));
+      const radians = (hue * Math.PI) / 180;
+      const bucket = hueBuckets[bucketIndex];
+      bucket.weight += weight;
+      bucket.sinSum += Math.sin(radians) * weight;
+      bucket.cosSum += Math.cos(radians) * weight;
+      bucket.satSum += saturation * weight;
+      bucket.lightSum += lightness * weight;
+    }
+
+    const ranked = hueBuckets
+      .filter((bucket) => bucket.weight > 0.25)
+      .sort((a, b) => b.weight - a.weight);
+
+    if (!ranked.length) {
+      return { ...DEFAULT_STAGE_MESH, variant };
+    }
+
+    const resolveBucketHsl = (bucket, lightBoost = 0) => {
+      const avgHue = ((Math.atan2(bucket.sinSum, bucket.cosSum) * 180) / Math.PI + 360) % 360;
+      const avgSat = Math.max(0.68, Math.min(0.95, bucket.satSum / bucket.weight));
+      const avgLight = Math.max(0.46, Math.min(0.64, bucket.lightSum / bucket.weight + lightBoost));
+      return { hue: avgHue, sat: avgSat, light: avgLight };
+    };
+
+    const primary = resolveBucketHsl(ranked[0], 0.03);
+    const distinctSecond = ranked.find((candidate) => {
+      const dist = Math.abs(candidate.index - ranked[0].index);
+      return Math.min(dist, 12 - dist) >= 2;
+    });
+    const distinctThird = ranked.find((candidate) => {
+      if (candidate === ranked[0] || candidate === distinctSecond) return false;
+      const dist = Math.abs(candidate.index - ranked[0].index);
+      return Math.min(dist, 12 - dist) >= 3;
+    });
+
+    const secondary = distinctSecond
+      ? resolveBucketHsl(distinctSecond, 0)
+      : { hue: (primary.hue + 44) % 360, sat: primary.sat * 0.94, light: Math.max(0.44, primary.light * 0.9) };
+
+    const tertiary = distinctThird
+      ? resolveBucketHsl(distinctThird, 0.02)
+      : { hue: (primary.hue + 308) % 360, sat: Math.max(0.7, primary.sat), light: 0.54 };
+
+    return {
+      c1: hslToHex(primary.hue, primary.sat, primary.light),
+      c2: hslToHex(secondary.hue, secondary.sat, secondary.light),
+      c3: hslToHex(tertiary.hue, tertiary.sat, tertiary.light),
+      c4: "#6d28d9",
+      variant,
+    };
+  } catch {
+    return { ...DEFAULT_STAGE_MESH, variant };
+  }
+}
+
+function loadImageProbe(src, useCors, timeoutMs = 4500) {
+  return new Promise((resolve) => {
+    if (!src) {
+      resolve(null);
+      return;
+    }
+    const probe = new Image();
+    if (useCors && !src.startsWith("data:") && !src.startsWith("blob:")) {
+      probe.crossOrigin = "anonymous";
+    }
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    probe.onload = () => finish(probe.naturalWidth > 0 ? probe : null);
+    probe.onerror = () => finish(null);
+    probe.src = src;
+  });
+}
+
+async function preloadSlideImage(src, { extractPalette = false, variant = "flare" } = {}) {
+  if (!src) return { ...DEFAULT_STAGE_MESH, variant };
+  const paletteKey = `${src}::${variant}`;
+  if (extractPalette && cachedCoverPalettes.has(paletteKey)) {
+    return cachedCoverPalettes.get(paletteKey);
+  }
+
+  const corsImage = await loadImageProbe(src, true);
+  if (corsImage) {
+    if (!extractPalette) return { ...DEFAULT_STAGE_MESH, variant };
+    const palette = extractPaletteFromImage(corsImage, variant);
+    cachedCoverPalettes.set(paletteKey, palette);
+    return palette;
+  }
+
+  await loadImageProbe(src, false);
+  const fallback = { ...DEFAULT_STAGE_MESH, variant };
+  if (extractPalette) {
+    cachedCoverPalettes.set(paletteKey, fallback);
+  }
+  return fallback;
+}
+
+async function preloadAudioPreview(rawUrl) {
+  if (!rawUrl) return "";
+  if (cachedAudioObjectUrls.has(rawUrl)) {
+    return cachedAudioObjectUrls.get(rawUrl);
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 4500);
+    const res = await fetch(rawUrl, { signal: controller.signal });
+    clearTimeout(timer);
+    if (res.ok) {
+      const audioBlob = await res.blob();
+      if (audioBlob.size > 0) {
+        const objectUrl = URL.createObjectURL(audioBlob);
+        cachedAudioObjectUrls.set(rawUrl, objectUrl);
+        return objectUrl;
+      }
+    }
+  } catch {
+  }
+
+  return new Promise((resolve) => {
+    const audioProbe = new Audio();
+    audioProbe.preload = "auto";
+    let settled = false;
+    const finish = (resolvedUrl) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (resolvedUrl) {
+        cachedAudioObjectUrls.set(rawUrl, resolvedUrl);
+      }
+      resolve(resolvedUrl);
+    };
+    const timer = setTimeout(() => finish(rawUrl), 3500);
+    audioProbe.addEventListener("canplaythrough", () => finish(rawUrl), { once: true });
+    audioProbe.addEventListener("loadeddata", () => finish(rawUrl), { once: true });
+    audioProbe.addEventListener("error", () => finish(""), { once: true });
+    audioProbe.src = rawUrl;
+    audioProbe.load();
+  });
+}
+
+function renderVinylDiscMarkup(coverSrc) {
+  return `
+    <div class="stage-vinyl-disc" aria-hidden="true">
+      <div class="stage-vinyl-label">
+        ${coverSrc ? `<img src="${escapeHtml(coverSrc)}" alt="" />` : ""}
+        <span class="stage-vinyl-hole"></span>
+      </div>
+    </div>
+  `;
+}
+
+function renderTopTenListMarkup(entries, { roundMedia = false, showSubtitle = false }) {
+  const followEntries = entries.slice(1, 10);
+  if (!followEntries.length) return "";
+  const maxPlays = Math.max(Number(entries[0]?.plays || 1), 1);
+  const shapeClass = roundMedia ? " is-round" : "";
+
+  const rowsHtml = followEntries
+    .map((entry, idx) => {
+      const rank = idx + 2;
+      const delayMs = 95 + idx * 36;
+      const displayTitle = showSubtitle ? cleanReportTitle(entry.title) : entry.title;
+      const ratioPct = Math.max(8, Math.min(100, Math.round((Number(entry.plays || 0) / maxPlays) * 100)));
+
+      return `
+        <div class="stage-topten-row stage-stagger" style="--stagger: ${delayMs}ms; --play-ratio: ${ratioPct}%">
+          <span class="stage-topten-rank">#${rank}</span>
+          <div class="stage-topten-thumb${shapeClass}">
+            ${entry.cover ? `<img src="${escapeHtml(entry.cover)}" alt="" />` : ""}
+          </div>
+          <div class="stage-topten-info">
+            <strong class="stage-topten-title">${escapeHtml(displayTitle)}</strong>
+            ${showSubtitle && entry.subtitle ? `<span class="stage-topten-sub">${escapeHtml(entry.subtitle)}</span>` : ""}
+          </div>
+          <span class="stage-topten-plays">${formatNumber(entry.plays)} plays</span>
+        </div>
+      `;
+    })
+    .join("");
+
+  return `<div class="stage-topten-list">${rowsHtml}</div>`;
+}
+
+function assignSlidePreviewTracks(
+  previewPool,
+  obsessionAudioEntry,
+  topArtistName,
+  topAlbumName,
+  breakoutArtistName = ""
+) {
+  if (!previewPool.length && !obsessionAudioEntry) {
+    return {
+      intro: null,
+      minutes: null,
+      comparison: null,
+      genres: null,
+      obsession: null,
+      artists: null,
+      breakout: null,
+      albums: null,
+      songs: null,
+      recap: null,
+    };
+  }
+
+  const usedUrls = new Set();
+  const pickTrack = (predicate = null) => {
+    if (predicate) {
+      const unusedMatch = previewPool.find((item) => !usedUrls.has(item.src) && predicate(item));
+      if (unusedMatch) {
+        usedUrls.add(unusedMatch.src);
+        return unusedMatch;
+      }
+    }
+    const nextUnused = previewPool.find((item) => !usedUrls.has(item.src));
+    if (nextUnused) {
+      usedUrls.add(nextUnused.src);
+      return nextUnused;
+    }
+    if (predicate) {
+      const anyMatch = previewPool.find(predicate);
+      if (anyMatch) return anyMatch;
+    }
+    return previewPool[usedUrls.size % previewPool.length] || obsessionAudioEntry || null;
+  };
+
+  const songsTrack = previewPool[0] || obsessionAudioEntry;
+  if (songsTrack?.src) {
+    usedUrls.add(songsTrack.src);
+  }
+
+  let obsessionTrack = obsessionAudioEntry;
+  if (obsessionTrack?.src && !usedUrls.has(obsessionTrack.src)) {
+    usedUrls.add(obsessionTrack.src);
+  } else if (!obsessionTrack?.src) {
+    obsessionTrack = pickTrack();
+  }
+
+  const normalizedTopArtist = normalizeMatch(topArtistName);
+  const artistsTrack = pickTrack(
+    (entry) => normalizedTopArtist && normalizeMatch(entry.artist).includes(normalizedTopArtist)
+  );
+
+  const normalizedBreakoutArtist = normalizeMatch(breakoutArtistName);
+  const breakoutTrack = normalizedBreakoutArtist
+    ? pickTrack((entry) => normalizeMatch(entry.artist).includes(normalizedBreakoutArtist))
+    : null;
+
+  const normalizedTopAlbum = normalizeMatch(topAlbumName);
+  const albumsTrack = pickTrack(
+    (entry) => normalizedTopAlbum && normalizeMatch(entry.album).includes(normalizedTopAlbum)
+  );
+
+  const introTrack = pickTrack();
+  const minutesTrack = pickTrack();
+  const comparisonTrack = pickTrack();
+  const genresTrack = pickTrack();
+  const recapTrack = pickTrack();
+
+  return {
+    intro: introTrack,
+    minutes: minutesTrack,
+    comparison: comparisonTrack,
+    genres: genresTrack,
+    obsession: obsessionTrack,
+    artists: artistsTrack,
+    breakout: breakoutTrack,
+    albums: albumsTrack,
+    songs: songsTrack,
+    recap: recapTrack,
+  };
+}
+
+async function fetchLastYearSummary(username, currentYear) {
+  const prevYear = currentYear - 1;
+  const cacheKey = `wrapped:last_year:v2:${username.toLowerCase()}:${prevYear}`;
+  const cached = getCache(cacheKey);
+  if (cached) return cached;
+
+  try {
+    const artistsRes = await listenbrainz.getUserStatsArtists(username, {
+      range: "year",
+      count: 50,
+    });
+    const activityRes = await listenbrainz.getUserListeningActivity(username, {
+      range: "year",
+    });
+
+    const rawArtists = (artistsRes?.payload?.artists || []).filter((entry) => entry?.artist_name);
+    const artistKeys = rawArtists.map((entry) => normalizeMatch(entry.artist_name)).filter(Boolean);
+    const topArtist = rawArtists[0]?.artist_name?.trim() || "";
+    const buckets = activityRes?.payload?.listening_activity || [];
+    const activityTotal = buckets.reduce((sum, bucket) => sum + Number(bucket?.listen_count || 0), 0);
+    const artistsSum = rawArtists.reduce((sum, entry) => sum + Number(entry?.listen_count || 0), 0);
+    const totalListens = activityTotal || artistsSum;
+
+    const summary = {
+      hasData: totalListens > 0 || artistKeys.length > 0,
+      year: prevYear,
+      totalListens,
+      topArtist,
+      artistKeys,
+    };
+    setCache(cacheKey, summary, CACHE_TTL_CLOSED);
+    return summary;
+  } catch (err) {
+    if (err?.status === 404) throw err;
+    return null;
+  }
+}
+
+function resolveBreakoutArtist(currentArtists, lastYearSummary) {
+  if (!lastYearSummary?.hasData || !Array.isArray(lastYearSummary.artistKeys) || !lastYearSummary.artistKeys.length) {
+    return null;
+  }
+  const previousSet = new Set(lastYearSummary.artistKeys);
+  const candidates = (currentArtists || []).slice(0, 5);
+  for (let idx = 0; idx < candidates.length; idx++) {
+    const entry = candidates[idx];
+    const normalized = normalizeMatch(entry?.title);
+    if (normalized && !previousSet.has(normalized)) {
+      return { entry, rank: idx + 1 };
+    }
+  }
+  return null;
+}
+
+function buildRecapSlides({
+  username,
+  wrappedRecord,
+  genres,
+  obsessionCover,
+  lastYearSummary,
+  breakoutArtist,
+  palettes,
+  slideAudioMap,
+}) {
+  const year = wrappedRecord.year || new Date().getFullYear();
+  const stats = wrappedRecord.stats;
+  const heroArtistCover = customArtistImage || wrappedRecord.artists[0]?.cover || "";
+  const recapSlides = [];
+
+  const collagePool = Array.from(
+    new Set(
+      [
+        ...wrappedRecord.albums.map((entry) => entry.cover),
+        ...wrappedRecord.tracks.map((entry) => entry.cover),
+        ...wrappedRecord.artists.map((entry) => entry.cover),
+        heroArtistCover,
+      ].filter(Boolean)
+    )
+  );
+
+  const tilesPerRow = 5;
+  const rowCount = 4;
+  const collageRowsHtml = collagePool.length
+    ? Array.from({ length: rowCount }, (_, rowIdx) => {
+        const tilesHtml = Array.from({ length: tilesPerRow }, (_, colIdx) => {
+          const coverSrc = collagePool[(rowIdx * tilesPerRow + colIdx) % collagePool.length];
+          return `<div class="stage-collage-tile"><img src="${escapeHtml(coverSrc)}" alt="" /></div>`;
+        }).join("");
+        return `<div class="stage-collage-row">${tilesHtml}</div>`;
+      }).join("")
+    : "";
+
+  recapSlides.push({
+    id: "intro",
+    palette: DEFAULT_STAGE_MESH,
+    audioEntry: slideAudioMap.intro,
+    renderHtml: (direction) => `
+      <div class="stage-slide" data-dir="${direction}">
+        <div class="stage-intro-layout">
+          ${collageRowsHtml ? `<div class="stage-intro-visual" aria-hidden="true"><div class="stage-collage-wall">${collageRowsHtml}</div></div>` : ""}
+          <div class="stage-intro-copy">
+            <span class="stage-eyebrow stage-stagger" style="--stagger: 0ms">LISTENBRAINZ · YEAR IN MUSIC</span>
+            <div class="stage-colossal-year stage-stagger" style="--stagger: 70ms">${year}</div>
+            <div class="stage-colossal-word stage-stagger" style="--stagger: 130ms">Wrapped<span class="logo-dot">.</span></div>
+            <div class="stage-intro-meta stage-stagger" style="--stagger: 200ms">
+              <span class="stage-intro-user">@${escapeHtml(username)}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    `,
+  });
+
+  recapSlides.push({
+    id: "minutes",
+    palette: TIME_STAGE_MESH,
+    audioEntry: slideAudioMap.minutes,
+    renderHtml: (direction) => `
+      <div class="stage-slide" data-dir="${direction}">
+        <div class="stage-split-layout">
+          <div class="stage-visual-col stage-stagger" style="--stagger: 40ms">
+            <div class="stage-ring-outer">
+              <div class="stage-ring-mid">
+                <div class="stage-ring-core">
+                  <span class="stage-ring-number">${escapeHtml(stats.minutes)}</span>
+                  <span class="stage-ring-unit">minutes</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="stage-copy-col">
+            <span class="stage-eyebrow stage-stagger" style="--stagger: 0ms">YOUR LISTENING CLUB</span>
+            <h2 class="stage-display-title stage-stagger" style="--stagger: 90ms">${escapeHtml(stats.club || "Listener Club")}</h2>
+            <p class="stage-display-sub stage-stagger" style="--stagger: 150ms">Your soundtrack across ${year}.</p>
+            <div class="stage-metrics-strip stage-stagger" style="--stagger: 210ms">
+              <div class="stage-metric-card">
+                <span class="stage-metric-val">${formatNumber(stats.totalHours)}</span>
+                <span class="stage-metric-lbl">Hours</span>
+              </div>
+              <div class="stage-metric-card">
+                <span class="stage-metric-val">${escapeHtml(stats.listens)}</span>
+                <span class="stage-metric-lbl">Listens</span>
+              </div>
+              <div class="stage-metric-card">
+                <span class="stage-metric-val">${escapeHtml(stats.dailyAvg)}</span>
+                <span class="stage-metric-lbl">Daily Avg</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `,
+  });
+
+  if (lastYearSummary?.hasData && lastYearSummary.totalListens > 0 && stats.totalListens > 0) {
+    const prevYear = lastYearSummary.year;
+    const prevListens = lastYearSummary.totalListens;
+    const currListens = stats.totalListens;
+    const maxListens = Math.max(prevListens, currListens, 1);
+    const prevHeightPct = Math.max(24, Math.round((prevListens / maxListens) * 100));
+    const currHeightPct = Math.max(24, Math.round((currListens / maxListens) * 100));
+    const rawDeltaPct = Math.round(((currListens - prevListens) / prevListens) * 100);
+    const deltaHeadline = rawDeltaPct > 0
+      ? `+${rawDeltaPct}%`
+      : rawDeltaPct < 0
+        ? `${rawDeltaPct}%`
+        : "Same pace";
+    const deltaSub = rawDeltaPct > 0
+      ? `More plays than ${prevYear}.`
+      : rawDeltaPct < 0
+        ? `A quieter year than ${prevYear}.`
+        : `Right on track with ${prevYear}.`;
+
+    const currTopArtist = wrappedRecord.artists[0]?.title || "";
+    const prevTopArtist = lastYearSummary.topArtist || "";
+    const sameLeader = Boolean(
+      currTopArtist &&
+        prevTopArtist &&
+        normalizeMatch(currTopArtist) === normalizeMatch(prevTopArtist)
+    );
+    const leaderCardHtml = currTopArtist && prevTopArtist
+      ? `
+        <div class="stage-compare-callout stage-stagger" style="--stagger: 220ms">
+          <span class="stage-metric-lbl">${sameLeader ? `Still #1 since ${prevYear}` : "New #1 Artist"}</span>
+          <strong class="stage-compare-leader">${escapeHtml(currTopArtist)}</strong>
+          ${sameLeader ? "" : `<span class="stage-compare-prev">Took over from ${escapeHtml(prevTopArtist)}</span>`}
+        </div>
+      `
+      : "";
+
+    recapSlides.push({
+      id: "comparison",
+      palette: COMPARE_STAGE_MESH,
+      audioEntry: slideAudioMap.comparison,
+      renderHtml: (direction) => `
+        <div class="stage-slide" data-dir="${direction}">
+          <div class="stage-split-layout">
+            <div class="stage-visual-col">
+              <div class="stage-compare-pillars">
+                <div class="stage-compare-col">
+                  <span class="stage-compare-count stage-stagger" style="--stagger: 120ms">${formatNumber(prevListens)}</span>
+                  <div class="stage-compare-pillar is-prev" style="height: ${prevHeightPct}%; --bar-delay: 80ms">
+                    <span class="stage-compare-year">${prevYear}</span>
+                  </div>
+                </div>
+                <div class="stage-compare-col">
+                  <span class="stage-compare-count stage-stagger" style="--stagger: 200ms">${formatNumber(currListens)}</span>
+                  <div class="stage-compare-pillar is-curr" style="height: ${currHeightPct}%; --bar-delay: 160ms">
+                    <span class="stage-compare-year">${year}</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="stage-copy-col">
+              <span class="stage-eyebrow stage-stagger" style="--stagger: 0ms">${prevYear} → ${year}</span>
+              <h2 class="stage-display-title stage-stagger" style="--stagger: 85ms">${escapeHtml(deltaHeadline)}</h2>
+              <p class="stage-display-sub stage-stagger" style="--stagger: 150ms">${escapeHtml(deltaSub)}</p>
+              ${leaderCardHtml}
+            </div>
+          </div>
+        </div>
+      `,
+    });
+  }
+
+  if (genres && genres.length > 0) {
+    const visibleGenres = genres.slice(0, 5);
+    const leadGenre = visibleGenres[0];
+    const maxPct = Math.max(...visibleGenres.map((entry) => entry.pct), 1);
+    const columnsHtml = visibleGenres
+      .map((genreEntry, idx) => {
+        const rank = idx + 1;
+        const heightPct = Math.round(32 + (genreEntry.pct / maxPct) * 62);
+        const rankClass = rank === 1 ? " is-rank-1" : rank === 2 ? " is-rank-2" : "";
+        const delayMs = 90 + idx * 70;
+        return `
+          <div class="stage-monument-col${rankClass}">
+            <span class="stage-monument-pct stage-stagger" style="--stagger: ${delayMs + 120}ms">${genreEntry.pct}%</span>
+            <div class="stage-monument-bar" style="height: ${heightPct}%; --bar-delay: ${delayMs}ms">
+              <span class="stage-monument-rank">#${rank}</span>
+              <span class="stage-monument-name">${escapeHtml(genreEntry.name)}</span>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    recapSlides.push({
+      id: "genres",
+      palette: GENRES_STAGE_MESH,
+      audioEntry: slideAudioMap.genres,
+      renderHtml: (direction) => `
+        <div class="stage-slide" data-dir="${direction}">
+          <div class="stage-genres-layout">
+            <div class="stage-copy-col">
+              <span class="stage-eyebrow stage-stagger" style="--stagger: 0ms">TOP GENRES</span>
+              <h2 class="stage-display-title stage-stagger" style="--stagger: 80ms">${escapeHtml(leadGenre.name)}</h2>
+              <p class="stage-display-sub stage-stagger" style="--stagger: 150ms">Led your rotation at ${leadGenre.pct}% of the year.</p>
+            </div>
+            <div class="stage-genres-monument" style="--genre-cols: ${visibleGenres.length}">
+              ${columnsHtml}
+            </div>
+          </div>
+        </div>
+      `,
+    });
+  }
+
+  if (stats.obsessionTrack) {
+    const streakDays = Number(stats.obsessionDays || 0);
+    const obsessionPlays = Number(stats.obsessionPlays || 0);
+
+    recapSlides.push({
+      id: "obsession",
+      palette: palettes.obsession,
+      audioEntry: slideAudioMap.obsession,
+      renderHtml: (direction) => `
+        <div class="stage-slide" data-dir="${direction}">
+          <div class="stage-split-layout">
+            <div class="stage-visual-col stage-stagger" style="--stagger: 50ms">
+              <div class="stage-sleeve-vinyl">
+                <div class="stage-album-sleeve">
+                  ${obsessionCover ? `<img src="${escapeHtml(obsessionCover)}" alt="" />` : ""}
+                </div>
+                ${renderVinylDiscMarkup(obsessionCover)}
+              </div>
+            </div>
+            <div class="stage-copy-col">
+              <span class="stage-eyebrow stage-stagger" style="--stagger: 0ms">YEARLY OBSESSION</span>
+              <h2 class="stage-display-title stage-stagger" style="--stagger: 90ms">${escapeHtml(cleanReportTitle(stats.obsessionTrack))}</h2>
+              ${stats.obsessionArtist ? `<p class="stage-display-sub stage-stagger" style="--stagger: 145ms">${escapeHtml(stats.obsessionArtist)}</p>` : ""}
+              <div class="stage-metrics-strip stage-stagger" style="--stagger: 210ms">
+                ${streakDays > 1 ? `
+                  <div class="stage-metric-card">
+                    <span class="stage-metric-val">${formatNumber(streakDays)}</span>
+                    <span class="stage-metric-lbl">Days Streak</span>
+                  </div>
+                ` : ""}
+                <div class="stage-metric-card">
+                  <span class="stage-metric-val">${obsessionPlays > 0 ? formatNumber(obsessionPlays) : "—"}</span>
+                  <span class="stage-metric-lbl">Total Plays</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `,
+    });
+  }
+
+  if (wrappedRecord.artists.length > 0) {
+    const leadArtist = wrappedRecord.artists[0];
+    recapSlides.push({
+      id: "artists",
+      palette: palettes.artist,
+      audioEntry: slideAudioMap.artists,
+      renderHtml: (direction) => `
+        <div class="stage-slide" data-dir="${direction}">
+          <div class="stage-ranking-layout">
+            <div class="stage-lead-showcase">
+              <span class="stage-eyebrow stage-stagger" style="--stagger: 0ms">TOP ARTISTS</span>
+              <div class="stage-artist-halo stage-stagger" style="--stagger: 65ms">
+                <div class="stage-artist-portrait">
+                  ${heroArtistCover ? `<img src="${escapeHtml(heroArtistCover)}" alt="" />` : ""}
+                </div>
+              </div>
+              <div class="stage-lead-meta stage-stagger" style="--stagger: 130ms">
+                <span class="stage-lead-rank">#1 Artist</span>
+                <h2 class="stage-lead-name">${escapeHtml(leadArtist.title)}</h2>
+                <span class="stage-lead-sub">${formatNumber(leadArtist.plays)} plays</span>
+              </div>
+            </div>
+            ${renderTopTenListMarkup(wrappedRecord.artists, { roundMedia: true, showSubtitle: false })}
+          </div>
+        </div>
+      `,
+    });
+  }
+
+  if (breakoutArtist) {
+    const breakoutEntry = breakoutArtist.entry;
+    const breakoutCover =
+      breakoutArtist.rank === 1 && customArtistImage
+        ? customArtistImage
+        : breakoutEntry.cover || "";
+    const prevYear = lastYearSummary?.year || year - 1;
+
+    recapSlides.push({
+      id: "breakout",
+      palette: palettes.breakout,
+      audioEntry: slideAudioMap.breakout,
+      renderHtml: (direction) => `
+        <div class="stage-slide" data-dir="${direction}">
+          <div class="stage-split-layout">
+            <div class="stage-visual-col stage-stagger" style="--stagger: 50ms">
+              <div class="stage-artist-halo">
+                <div class="stage-artist-portrait">
+                  ${breakoutCover ? `<img src="${escapeHtml(breakoutCover)}" alt="" />` : ""}
+                </div>
+              </div>
+            </div>
+            <div class="stage-copy-col">
+              <span class="stage-eyebrow stage-stagger" style="--stagger: 0ms">BREAKOUT ARTIST</span>
+              <h2 class="stage-display-title stage-stagger" style="--stagger: 90ms">${escapeHtml(breakoutEntry.title)}</h2>
+              <p class="stage-display-sub stage-stagger" style="--stagger: 145ms">Not in your ${prevYear} top 50, straight to #${breakoutArtist.rank}.</p>
+              <div class="stage-metrics-strip stage-stagger" style="--stagger: 210ms">
+                <div class="stage-metric-card">
+                  <span class="stage-metric-val">#${breakoutArtist.rank}</span>
+                  <span class="stage-metric-lbl">In ${year}</span>
+                </div>
+                <div class="stage-metric-card">
+                  <span class="stage-metric-val">${formatNumber(breakoutEntry.plays)}</span>
+                  <span class="stage-metric-lbl">Plays</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `,
+    });
+  }
+
+  if (wrappedRecord.albums.length > 0) {
+    const leadAlbum = wrappedRecord.albums[0];
+    recapSlides.push({
+      id: "albums",
+      palette: palettes.album,
+      audioEntry: slideAudioMap.albums,
+      renderHtml: (direction) => `
+        <div class="stage-slide" data-dir="${direction}">
+          <div class="stage-ranking-layout">
+            <div class="stage-lead-showcase">
+              <span class="stage-eyebrow stage-stagger" style="--stagger: 0ms">TOP ALBUMS</span>
+              <div class="stage-sleeve-vinyl stage-stagger" style="--stagger: 65ms">
+                <div class="stage-album-sleeve">
+                  ${leadAlbum.cover ? `<img src="${escapeHtml(leadAlbum.cover)}" alt="" />` : ""}
+                </div>
+                ${renderVinylDiscMarkup(leadAlbum.cover)}
+              </div>
+              <div class="stage-lead-meta stage-stagger" style="--stagger: 130ms">
+                <span class="stage-lead-rank">#1 Album</span>
+                <h2 class="stage-lead-name">${escapeHtml(cleanReportTitle(leadAlbum.title))}</h2>
+                <span class="stage-lead-sub">${escapeHtml(leadAlbum.subtitle)} · ${formatNumber(leadAlbum.plays)} plays</span>
+              </div>
+            </div>
+            ${renderTopTenListMarkup(wrappedRecord.albums, { showSubtitle: true })}
+          </div>
+        </div>
+      `,
+    });
+  }
+
+  if (wrappedRecord.tracks.length > 0) {
+    const leadSong = wrappedRecord.tracks[0];
+    recapSlides.push({
+      id: "songs",
+      palette: palettes.song,
+      audioEntry: slideAudioMap.songs,
+      renderHtml: (direction) => `
+        <div class="stage-slide" data-dir="${direction}">
+          <div class="stage-ranking-layout">
+            <div class="stage-lead-showcase">
+              <span class="stage-eyebrow stage-stagger" style="--stagger: 0ms">TOP SONGS</span>
+              <div class="stage-turntable-hero stage-stagger" style="--stagger: 65ms">
+                <div class="stage-turntable-glow"></div>
+                ${renderVinylDiscMarkup(leadSong.cover)}
+              </div>
+              <div class="stage-lead-meta stage-stagger" style="--stagger: 130ms">
+                <span class="stage-lead-rank">#1 Song of ${year}</span>
+                <h2 class="stage-lead-name">${escapeHtml(cleanReportTitle(leadSong.title))}</h2>
+                <span class="stage-lead-sub">${escapeHtml(leadSong.subtitle)} · ${formatNumber(leadSong.plays)} plays</span>
+              </div>
+            </div>
+            ${renderTopTenListMarkup(wrappedRecord.tracks, { showSubtitle: true })}
+          </div>
+        </div>
+      `,
+    });
+  }
+
+  const topArtist = wrappedRecord.artists[0];
+  const topTrack = wrappedRecord.tracks[0];
+  const topAlbum = wrappedRecord.albums[0];
+
+  const renderEditorialTopThree = (entries, cleanNames = false) =>
+    entries
+      .slice(0, 3)
+      .map(
+        (entry, idx) => `
+          <div class="stage-finale-row">
+            <span class="stage-finale-rank">${idx + 1}</span>
+            <span class="stage-finale-name">${escapeHtml(cleanNames ? cleanReportTitle(entry.title) : entry.title)}</span>
+          </div>
+        `
+      )
+      .join("");
+
+  const renderEditorialGenres = (genreList) =>
+    (genreList || [])
+      .slice(0, 3)
+      .map(
+        (entry, idx) => `
+          <div class="stage-finale-row">
+            <span class="stage-finale-rank">${idx + 1}</span>
+            <span class="stage-finale-name">${escapeHtml(entry.name)}</span>
+            <span class="stage-finale-pct">${entry.pct}%</span>
+          </div>
+        `
+      )
+      .join("");
+
+  const finaleCoversHtml = [
+    heroArtistCover ? `<div class="stage-finale-thumb is-round is-tilt-1"><img src="${escapeHtml(heroArtistCover)}" alt="" /></div>` : "",
+    topTrack?.cover ? `<div class="stage-finale-thumb is-tilt-2"><img src="${escapeHtml(topTrack.cover)}" alt="" /></div>` : "",
+    topAlbum?.cover ? `<div class="stage-finale-thumb is-tilt-3"><img src="${escapeHtml(topAlbum.cover)}" alt="" /></div>` : "",
+  ]
+    .filter(Boolean)
+    .join("");
+
+  recapSlides.push({
+    id: "recap",
+    palette: FINALE_STAGE_MESH,
+    audioEntry: slideAudioMap.recap,
+    renderHtml: (direction) => `
+      <div class="stage-slide" data-dir="${direction}">
+        <div class="stage-finale-poster">
+          <div class="stage-finale-hero">
+            <span class="stage-eyebrow stage-stagger" style="--stagger: 0ms">${year} WRAPPED</span>
+            <h2 class="stage-display-title stage-stagger" style="--stagger: 70ms">@${escapeHtml(username)}</h2>
+            <p class="stage-display-sub stage-stagger" style="--stagger: 120ms">${escapeHtml(stats.minutes)} minutes · ${escapeHtml(stats.club || "Listener Club")}</p>
+            ${finaleCoversHtml ? `<div class="stage-finale-trio stage-stagger" style="--stagger: 175ms">${finaleCoversHtml}</div>` : ""}
+            <div class="stage-finale-cta stage-stagger" style="--stagger: 230ms">
+              <button type="button" class="stage-primary-pill" data-stage-action="close">
+                <span>View Summary</span>
+                <animate-icons name="arrow-right" size="19"></animate-icons>
+              </button>
+            </div>
+          </div>
+
+          <div class="stage-finale-columns">
+            <div class="stage-finale-block stage-stagger" style="--stagger: 100ms">
+              <span class="stage-eyebrow">Top Artists</span>
+              <div class="stage-finale-list">${renderEditorialTopThree(wrappedRecord.artists, false) || `<span class="stage-topten-sub">—</span>`}</div>
+            </div>
+
+            <div class="stage-finale-block stage-stagger" style="--stagger: 150ms">
+              <span class="stage-eyebrow">Top Songs</span>
+              <div class="stage-finale-list">${renderEditorialTopThree(wrappedRecord.tracks, true) || `<span class="stage-topten-sub">—</span>`}</div>
+            </div>
+
+            <div class="stage-finale-block stage-stagger" style="--stagger: 200ms">
+              <span class="stage-eyebrow">Top Albums</span>
+              <div class="stage-finale-list">${renderEditorialTopThree(wrappedRecord.albums, true) || `<span class="stage-topten-sub">—</span>`}</div>
+            </div>
+
+            <div class="stage-finale-block stage-stagger" style="--stagger: 250ms">
+              <span class="stage-eyebrow">Top Genres</span>
+              <div class="stage-finale-list">${renderEditorialGenres(genres) || `<span class="stage-topten-sub">${escapeHtml(stats.vibe || "Eclectic")}</span>`}</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    `,
+  });
+
+  return recapSlides;
+}
+
+async function prepareRecapPresentation(username, wrappedRecord, onStageStatus) {
+  if (preparedRecap && preparedRecap.record === wrappedRecord) {
+    return preparedRecap;
+  }
+
+  let pendingHistoryResume = null;
+  if (!wrappedRecord.isEnriched) {
+    activeEnrichAbort?.abort();
+    activeEnrichAbort = null;
+    const windowInfo = getYearWindow();
+    const estimatedTotalPages = Math.max(
+      1,
+      Math.min(MAX_WRAPPED_PAGES, Math.ceil((wrappedRecord.stats.totalListens || 0) / LISTENS_PAGE_SIZE))
+    );
+    const preloadTargetPages = Math.min(PRELOAD_HISTORY_PAGES, estimatedTotalPages);
+
+    try {
+      const scanResult = await fetchYearListens(username, windowInfo.startTs, windowInfo.endTs, {
+        knownTotal: wrappedRecord.stats.totalListens || 0,
+        maxPages: PRELOAD_HISTORY_PAGES,
+        onProgress: (page) => {
+          const ratio = 0.44 + (Math.min(page, preloadTargetPages) / preloadTargetPages) * 0.18;
+          onStageStatus?.("Analyzing listening streaks", ratio);
+        },
+      });
+      const aggregated = aggregateListens(scanResult.listens, windowInfo.elapsedDays);
+      applyAggregatedHistory(wrappedRecord, aggregated, scanResult.completed);
+      if (scanResult.completed) {
+        wrappedRecord.isEnriched = true;
+      } else {
+        pendingHistoryResume = scanResult;
+      }
+      persistWrappedCache(username, wrappedRecord);
+      updateStatsDom(wrappedRecord);
+    } catch (err) {
+      if (err?.status === 404) throw err;
+    }
+  }
+
+  onStageStatus?.("Resolving genres & artwork", 0.66);
+  const currentYear = wrappedRecord.year || new Date().getFullYear();
+  const [genres, lastYearSummary, , , , obsessionCover] = await Promise.all([
+    ensureTopGenres(wrappedRecord, username, { onlyOfficialGenres: true }),
+    fetchLastYearSummary(username, currentYear),
+    ensureTopFiveCovers("top_artists", wrappedRecord, username, 10),
+    ensureTopFiveCovers("top_songs", wrappedRecord, username, 10),
+    ensureTopAlbumCovers(wrappedRecord, username, 10),
+    wrappedRecord.stats.obsessionTrack
+      ? ensureObsessionCover(wrappedRecord, username)
+      : Promise.resolve(""),
+  ]);
+
+  const breakoutArtist = resolveBreakoutArtist(wrappedRecord.artists, lastYearSummary);
+
+  onStageStatus?.("Loading Top 10 audio previews", 0.78);
+  const topTenTracks = wrappedRecord.tracks.slice(0, 10);
+  const obsessionTitle = wrappedRecord.stats.obsessionTrack;
+  const obsessionArtist = wrappedRecord.stats.obsessionArtist;
+  const obsessionInTopTen = topTenTracks.some(
+    (entry) =>
+      obsessionTitle &&
+      entry.title.toLowerCase() === obsessionTitle.toLowerCase() &&
+      entry.subtitle.toLowerCase() === obsessionArtist.toLowerCase()
+  );
+
+  const [rawTopTenPreviews, rawObsessionPreview, fallbackArtistPreview] = await Promise.all([
+    Promise.all(
+      topTenTracks.map((trackEntry) => resolveTrackPreviewUrl(trackEntry.title, trackEntry.subtitle))
+    ),
+    obsessionTitle && !obsessionInTopTen
+      ? resolveTrackPreviewUrl(obsessionTitle, obsessionArtist)
+      : Promise.resolve(""),
+    !topTenTracks.length && wrappedRecord.artists[0]
+      ? resolveArtistPreviewUrl(wrappedRecord.artists[0].title)
+      : Promise.resolve(""),
+  ]);
+
+  const heroArtistCover = customArtistImage || wrappedRecord.artists[0]?.cover || "";
+  const leadAlbumCover = wrappedRecord.albums[0]?.cover || "";
+  const leadSongCover = wrappedRecord.tracks[0]?.cover || "";
+  const breakoutCover = breakoutArtist
+    ? (breakoutArtist.rank === 1 && customArtistImage ? customArtistImage : breakoutArtist.entry.cover || "")
+    : "";
+
+  const secondaryImages = new Set();
+  wrappedRecord.artists.slice(1, 10).forEach((entry) => entry.cover && secondaryImages.add(entry.cover));
+  wrappedRecord.albums.slice(1, 10).forEach((entry) => entry.cover && secondaryImages.add(entry.cover));
+  wrappedRecord.tracks.slice(1, 10).forEach((entry) => entry.cover && secondaryImages.add(entry.cover));
+
+  const uniqueRawPreviews = Array.from(
+    new Set([...rawTopTenPreviews, rawObsessionPreview, fallbackArtistPreview].filter(Boolean))
+  );
+
+  onStageStatus?.("Caching covers & Top 10 previews", 0.88);
+  const [
+    artistPalette,
+    breakoutPalette,
+    albumPalette,
+    songPalette,
+    obsessionPalette,
+    cachedPreviewResults,
+  ] = await Promise.all([
+    preloadSlideImage(heroArtistCover, { extractPalette: true, variant: "flare" }),
+    breakoutCover
+      ? preloadSlideImage(breakoutCover, { extractPalette: true, variant: "drift" })
+      : Promise.resolve(DEFAULT_STAGE_MESH),
+    preloadSlideImage(leadAlbumCover, { extractPalette: true, variant: "drift" }),
+    preloadSlideImage(leadSongCover, { extractPalette: true, variant: "aurora" }),
+    preloadSlideImage(obsessionCover, { extractPalette: true, variant: "horizon" }),
+    Promise.all(
+      uniqueRawPreviews.map(async (rawUrl) => [rawUrl, await preloadAudioPreview(rawUrl)])
+    ),
+    ...Array.from(secondaryImages).map((imgUrl) => preloadSlideImage(imgUrl)),
+  ]);
+
+  const resolvedAudioByRaw = new Map(cachedPreviewResults);
+  const previewPool = [];
+  const seenPreviewSrc = new Set();
+
+  topTenTracks.forEach((trackEntry, idx) => {
+    const rawUrl = rawTopTenPreviews[idx];
+    const cachedSrc = rawUrl ? resolvedAudioByRaw.get(rawUrl) : "";
+    if (!cachedSrc || seenPreviewSrc.has(cachedSrc)) return;
+    seenPreviewSrc.add(cachedSrc);
+    const cleanTitle = cleanReportTitle(trackEntry.title);
+    previewPool.push({
+      src: cachedSrc,
+      title: cleanTitle,
+      artist: trackEntry.subtitle || "",
+      album: trackEntry.releaseName || "",
+      label: trackEntry.subtitle ? `${cleanTitle} · ${trackEntry.subtitle}` : cleanTitle,
+    });
+  });
+
+  if (!previewPool.length && fallbackArtistPreview) {
+    const cachedFallback = resolvedAudioByRaw.get(fallbackArtistPreview);
+    if (cachedFallback) {
+      previewPool.push({
+        src: cachedFallback,
+        title: wrappedRecord.artists[0]?.title || "",
+        artist: wrappedRecord.artists[0]?.title || "",
+        album: "",
+        label: wrappedRecord.artists[0]?.title || "",
+      });
+    }
+  }
+
+  let obsessionAudioEntry = null;
+  if (obsessionTitle) {
+    if (obsessionInTopTen) {
+      const topIdx = topTenTracks.findIndex(
+        (entry) =>
+          entry.title.toLowerCase() === obsessionTitle.toLowerCase() &&
+          entry.subtitle.toLowerCase() === obsessionArtist.toLowerCase()
+      );
+      const rawMatch = topIdx >= 0 ? rawTopTenPreviews[topIdx] : "";
+      const cachedMatch = rawMatch ? resolvedAudioByRaw.get(rawMatch) : "";
+      if (cachedMatch) {
+        const cleanObs = cleanReportTitle(obsessionTitle);
+        obsessionAudioEntry = {
+          src: cachedMatch,
+          title: cleanObs,
+          artist: obsessionArtist || "",
+          album: wrappedRecord.stats.obsessionReleaseName || "",
+          label: obsessionArtist ? `${cleanObs} · ${obsessionArtist}` : cleanObs,
+        };
+      }
+    } else if (rawObsessionPreview) {
+      const cachedObs = resolvedAudioByRaw.get(rawObsessionPreview);
+      if (cachedObs) {
+        const cleanObs = cleanReportTitle(obsessionTitle);
+        obsessionAudioEntry = {
+          src: cachedObs,
+          title: cleanObs,
+          artist: obsessionArtist || "",
+          album: wrappedRecord.stats.obsessionReleaseName || "",
+          label: obsessionArtist ? `${cleanObs} · ${obsessionArtist}` : cleanObs,
+        };
+        if (!seenPreviewSrc.has(cachedObs)) {
+          previewPool.push(obsessionAudioEntry);
+        }
+      }
+    }
+  }
+
+  const slideAudioMap = assignSlidePreviewTracks(
+    previewPool,
+    obsessionAudioEntry,
+    wrappedRecord.artists[0]?.title || "",
+    wrappedRecord.albums[0]?.title || "",
+    breakoutArtist?.entry?.title || ""
+  );
+
+  const slides = buildRecapSlides({
+    username,
+    wrappedRecord,
+    genres,
+    obsessionCover,
+    lastYearSummary,
+    breakoutArtist,
+    palettes: {
+      artist: artistPalette,
+      breakout: breakoutPalette,
+      album: albumPalette,
+      song: songPalette,
+      obsession: obsessionPalette,
+    },
+    slideAudioMap,
+  });
+
+  onStageStatus?.("Ready", 1);
+
+  preparedRecap = {
+    record: wrappedRecord,
+    slides,
+    previewPool,
+    hasAudio: previewPool.length > 0 || Boolean(obsessionAudioEntry?.src),
+  };
+
+  if (pendingHistoryResume && !wrappedRecord.isEnriched) {
+    enrichWrappedWithHistory(username, wrappedRecord, {
+      resumeState: pendingHistoryResume,
+      showBanner: false,
+    });
+  }
+
+  return preparedRecap;
+}
+
+function initStageController(username) {
+  const stageOverlay = document.getElementById("wrappedStage");
+  const loadingView = document.getElementById("stageViewLoading");
+  const readyView = document.getElementById("stageViewReady");
+  const slidesView = document.getElementById("stageViewSlides");
+  const loaderIcon = document.getElementById("stageLoaderIcon");
+  const loadTitleEl = document.getElementById("stageLoadTitle");
+  const loadLabelEl = document.getElementById("stageLoadLabel");
+  const loadTrackEl = document.getElementById("stageLoadTrack");
+  const loadFillEl = document.getElementById("stageLoadFill");
+  const errorActionsEl = document.getElementById("stageErrorActions");
+  const stageRetryBtn = document.getElementById("stageRetryBtn");
+  const readyYearEl = document.getElementById("stageReadyYear");
+  const readyUserEl = document.getElementById("stageReadyUser");
+  const stagePlayBtn = document.getElementById("stagePlayBtn");
+  const stageSkipForeverBtn = document.getElementById("stageSkipForeverBtn");
+  const trackBadgeEl = document.getElementById("stageTrackBadge");
+  const trackLabelEl = document.getElementById("stageTrackLabel");
+  const muteBtn = document.getElementById("stageMuteBtn");
+  const closeBtn = document.getElementById("stageCloseBtn");
+  const viewportEl = document.getElementById("stageViewport");
+  const slideHostEl = document.getElementById("stageSlideHost");
+  const hoverCursorEl = document.getElementById("stageHoverCursor");
+  const hoverIconEl = document.getElementById("stageHoverIcon");
+
+  if (!stageOverlay) return null;
+
+  const createDeck = () => {
+    const audioEl = new Audio();
+    audioEl.preload = "auto";
+    audioEl.loop = false;
+    return audioEl;
+  };
+
+  const audioDecks = [createDeck(), createDeck()];
+  const targetAudioVolume = 0.78;
+  let activeDeckIndex = 0;
+  let activeAudioSrc = "";
+  let crossfadeToken = 0;
+  let autoRotateTriggered = false;
+
+  let activeRecap = null;
+  let activeSlideIndex = 0;
+  let isStageOpen = false;
+  let isMuted = false;
+  let hoverZoneDirection = "down";
+  let wheelLockedUntil = 0;
+  let touchStartMeta = null;
+
+  const setMeshTheme = (palette = DEFAULT_STAGE_MESH) => {
+    stageOverlay.style.setProperty("--stage-c1", palette.c1 || DEFAULT_STAGE_MESH.c1);
+    stageOverlay.style.setProperty("--stage-c2", palette.c2 || DEFAULT_STAGE_MESH.c2);
+    stageOverlay.style.setProperty("--stage-c3", palette.c3 || DEFAULT_STAGE_MESH.c3);
+    stageOverlay.style.setProperty("--stage-c4", palette.c4 || DEFAULT_STAGE_MESH.c4);
+    stageOverlay.setAttribute("data-mesh-variant", palette.variant || "aurora");
+  };
+
+  const setStagePanel = (panelName) => {
+    if (loadingView) loadingView.hidden = panelName !== "loading";
+    if (readyView) readyView.hidden = panelName !== "ready";
+    if (slidesView) slidesView.hidden = panelName !== "playing";
+    if (panelName !== "playing") {
+      hoverCursorEl?.classList.remove("is-visible");
+    }
+  };
+
+  const setStageLoadingState = ({
+    title = "Preparing your Wrapped",
+    label = "Fetching listening stats",
+    ratio = 0.08,
+    isError = false,
+  }) => {
+    setStagePanel("loading");
+    setMeshTheme(DEFAULT_STAGE_MESH);
+    if (loaderIcon) loaderIcon.style.display = isError ? "none" : "inline-flex";
+    if (loadTitleEl) loadTitleEl.textContent = title;
+    if (loadLabelEl) loadLabelEl.textContent = label;
+    if (loadTrackEl) loadTrackEl.style.display = isError ? "none" : "block";
+    if (loadFillEl) {
+      const clampedPct = Math.round(Math.max(0.06, Math.min(1, ratio)) * 100);
+      loadFillEl.style.width = `${clampedPct}%`;
+    }
+    if (errorActionsEl) errorActionsEl.hidden = !isError;
+  };
+
+  const syncMuteButtonIcon = () => {
+    const iconEl = muteBtn?.querySelector("animate-icons");
+    if (iconEl) {
+      iconEl.setAttribute("name", isMuted ? "volume-x" : "volume-2");
+    }
+    muteBtn?.setAttribute("aria-label", isMuted ? "Unmute audio" : "Mute audio");
+  };
+
+  const updateTrackBadge = (labelText) => {
+    if (!trackBadgeEl || !trackLabelEl) return;
+    if (labelText && !isMuted) {
+      trackLabelEl.textContent = labelText;
+      trackBadgeEl.hidden = false;
+    } else {
+      trackBadgeEl.hidden = true;
+    }
+  };
+
+  const primeDecksFromGesture = () => {
+    audioDecks.forEach((deck) => {
+      if (!deck.getAttribute("src")) {
+        deck.src = SILENT_WAV_URI;
+      }
+      deck.muted = false;
+      deck.volume = 0;
+      const attempt = deck.play();
+      if (attempt && typeof attempt.then === "function") {
+        attempt
+          .then(() => {
+            if (!activeAudioSrc) {
+              deck.pause();
+            }
+          })
+          .catch(() => {});
+      }
+    });
+  };
+
+  const stopAllAudio = async () => {
+    crossfadeToken += 1;
+    const token = crossfadeToken;
+    activeAudioSrc = "";
+    const startVolumes = audioDecks.map((deck) => (deck.paused ? 0 : deck.volume));
+    const hasPlayingDeck = audioDecks.some((deck) => !deck.paused && deck.volume > 0.01);
+
+    if (hasPlayingDeck) {
+      await new Promise((resolve) => {
+        const startTs = performance.now();
+        const step = (now) => {
+          if (token !== crossfadeToken) {
+            resolve();
+            return;
+          }
+          const t = Math.min(1, (now - startTs) / 220);
+          audioDecks.forEach((deck, idx) => {
+            deck.volume = Math.max(0, startVolumes[idx] * (1 - t));
+          });
+          if (t < 1) {
+            requestAnimationFrame(step);
+          } else {
+            resolve();
+          }
+        };
+        requestAnimationFrame(step);
+      });
+    }
+
+    if (token === crossfadeToken) {
+      audioDecks.forEach((deck) => {
+        deck.pause();
+        deck.removeAttribute("src");
+      });
+    }
+  };
+
+  const crossfadeToAudioEntry = async (audioEntry) => {
+    if (!audioEntry?.src) {
+      updateTrackBadge("");
+      await stopAllAudio();
+      return;
+    }
+
+    updateTrackBadge(audioEntry.label);
+
+    if (activeAudioSrc === audioEntry.src) {
+      const currentDeck = audioDecks[activeDeckIndex];
+      currentDeck.muted = isMuted;
+      if (currentDeck.paused) {
+        currentDeck.volume = isMuted ? 0 : targetAudioVolume;
+        currentDeck.play().catch(() => {});
+      }
+      return;
+    }
+
+    crossfadeToken += 1;
+    const token = crossfadeToken;
+    const outgoingDeck = audioDecks[activeDeckIndex];
+    const nextDeckIndex = activeDeckIndex === 0 ? 1 : 0;
+    const incomingDeck = audioDecks[nextDeckIndex];
+    activeDeckIndex = nextDeckIndex;
+    activeAudioSrc = audioEntry.src;
+    autoRotateTriggered = false;
+
+    const outgoingStartVol = outgoingDeck.paused ? 0 : outgoingDeck.volume;
+
+    incomingDeck.pause();
+    incomingDeck.src = audioEntry.src;
+    incomingDeck.muted = isMuted;
+    incomingDeck.volume = 0;
+
+    if (incomingDeck.readyState >= 1) {
+      seekPastIntro(incomingDeck);
+    } else {
+      incomingDeck.addEventListener("loadedmetadata", () => seekPastIntro(incomingDeck), { once: true });
+    }
+
+    try {
+      await incomingDeck.play();
+    } catch {
+      return;
+    }
+
+    if (token !== crossfadeToken) return;
+
+    const startTs = performance.now();
+    const stepCrossfade = (now) => {
+      if (token !== crossfadeToken) return;
+      const progress = Math.min(1, (now - startTs) / CROSSFADE_DURATION_MS);
+      const smoothIn = Math.sin((progress * Math.PI) / 2);
+      const smoothOut = Math.cos((progress * Math.PI) / 2);
+
+      incomingDeck.volume = isMuted ? 0 : Math.min(1, targetAudioVolume * smoothIn);
+      if (!outgoingDeck.paused) {
+        outgoingDeck.volume = isMuted ? 0 : Math.max(0, outgoingStartVol * smoothOut);
+      }
+
+      if (progress < 1) {
+        requestAnimationFrame(stepCrossfade);
+      } else {
+        outgoingDeck.pause();
+        outgoingDeck.volume = 0;
+      }
+    };
+
+    requestAnimationFrame(stepCrossfade);
+  };
+
+  function seekPastIntro(deck) {
+    try {
+      if (Number.isFinite(deck.duration) && deck.duration > 12) {
+        deck.currentTime = 1.6;
+      }
+    } catch {
+    }
+  }
+
+  const rotateToNextPoolTrack = () => {
+    if (!activeRecap || !isStageOpen || slidesView?.hidden) return;
+    const pool = activeRecap.previewPool || [];
+    if (!pool.length) return;
+    if (pool.length === 1) {
+      const currentDeck = audioDecks[activeDeckIndex];
+      currentDeck.currentTime = 0;
+      currentDeck.play().catch(() => {});
+      autoRotateTriggered = false;
+      return;
+    }
+    const currentIdx = pool.findIndex((entry) => entry.src === activeAudioSrc);
+    const nextEntry = pool[(currentIdx + 1) % pool.length];
+    if (nextEntry) {
+      crossfadeToAudioEntry(nextEntry);
+    }
+  };
+
+  audioDecks.forEach((deck, deckIdx) => {
+    deck.addEventListener("timeupdate", () => {
+      if (deckIdx !== activeDeckIndex || autoRotateTriggered || !isStageOpen) return;
+      if (Number.isFinite(deck.duration) && deck.duration > 4 && deck.duration - deck.currentTime <= 1.3) {
+        autoRotateTriggered = true;
+        rotateToNextPoolTrack();
+      }
+    });
+    deck.addEventListener("ended", () => {
+      if (deckIdx !== activeDeckIndex || autoRotateTriggered || !isStageOpen) return;
+      autoRotateTriggered = true;
+      rotateToNextPoolTrack();
+    });
+  });
+
+  const syncHoverCursorDirection = (clientY) => {
+    if (!hoverCursorEl || !hoverIconEl || !activeRecap) return;
+    const isUpperHalf = clientY < window.innerHeight * 0.45;
+    const targetDir = isUpperHalf ? "up" : "down";
+    const isAtEdge =
+      (isUpperHalf && activeSlideIndex === 0) ||
+      (!isUpperHalf && activeSlideIndex === activeRecap.slides.length - 1);
+
+    hoverCursorEl.classList.toggle("is-edge-muted", isAtEdge);
+
+    if (hoverZoneDirection !== targetDir) {
+      hoverZoneDirection = targetDir;
+      hoverIconEl.setAttribute("name", isUpperHalf ? "arrow-up" : "arrow-down");
+      hoverIconEl.startAnimation?.();
+    }
+  };
+
+  const goToSlide = (targetIndex, explicitDir = "") => {
+    if (!activeRecap || !slideHostEl) return;
+    if (targetIndex < 0 || targetIndex >= activeRecap.slides.length) return;
+    const direction = explicitDir || (targetIndex >= activeSlideIndex ? "next" : "prev");
+    activeSlideIndex = targetIndex;
+
+    const activeSlide = activeRecap.slides[targetIndex];
+    setMeshTheme(activeSlide.palette);
+    slideHostEl.innerHTML = activeSlide.renderHtml(direction);
+    viewportEl.scrollTop = 0;
+
+    crossfadeToAudioEntry(activeSlide.audioEntry);
+  };
+
+  const startPlayback = (recapPayload) => {
+    activeRecap = recapPayload;
+    activeSlideIndex = 0;
+    syncMuteButtonIcon();
+
+    if (muteBtn) {
+      muteBtn.hidden = !recapPayload.hasAudio;
+    }
+
+    setStagePanel("playing");
+    goToSlide(0, "next");
+  };
+
+  const showStageOverlay = () => {
+    isStageOpen = true;
+    stageOverlay.hidden = false;
+    stageOverlay.classList.remove("is-closing");
+    document.body.classList.add("is-stage-locked");
+  };
+
+  const closeStageOverlay = async ({ openExportAfter = false } = {}) => {
+    if (!isStageOpen && !document.documentElement.hasAttribute("data-stage-boot")) return;
+    isStageOpen = false;
+    hoverCursorEl?.classList.remove("is-visible");
+    stageOverlay.classList.add("is-closing");
+    document.documentElement.removeAttribute("data-stage-boot");
+    document.body.classList.remove("is-stage-locked");
+    setReportPendingState(false);
+
+    await Promise.all([stopAllAudio(), waitDelay(340)]);
+    stageOverlay.hidden = true;
+    stageOverlay.classList.remove("is-closing");
+
+    if (openExportAfter) {
+      openExportSettingsModal?.();
+    }
+  };
+
+  const showReadyScreen = (wrappedRecord) => {
+    const year = wrappedRecord.year || new Date().getFullYear();
+    if (readyYearEl) readyYearEl.textContent = `${year} WRAPPED`;
+    if (readyUserEl) readyUserEl.textContent = `@${username}`;
+    setMeshTheme(DEFAULT_STAGE_MESH);
+    setStagePanel("ready");
+    stagePlayBtn?.focus();
+  };
+
+  const toggleMuteState = () => {
+    if (!activeRecap?.hasAudio) return;
+    isMuted = !isMuted;
+    audioDecks.forEach((deck, idx) => {
+      deck.muted = isMuted;
+      if (idx === activeDeckIndex && !deck.paused) {
+        deck.volume = isMuted ? 0 : targetAudioVolume;
+      }
+    });
+    syncMuteButtonIcon();
+    const currentSlide = activeRecap.slides[activeSlideIndex];
+    updateTrackBadge(currentSlide?.audioEntry?.label || "");
+  };
+
+  stagePlayBtn?.addEventListener("click", () => {
+    if (!preparedRecap) return;
+    primeDecksFromGesture();
+    startPlayback(preparedRecap);
+  });
+
+  stageSkipForeverBtn?.addEventListener("click", () => {
+    markIntroSkippedForever();
+    closeStageOverlay();
+  });
+
+  muteBtn?.addEventListener("click", toggleMuteState);
+  closeBtn?.addEventListener("click", () => closeStageOverlay());
+
+  slidesView?.addEventListener("pointermove", (event) => {
+    if (event.pointerType === "touch" || !hoverCursorEl || slidesView.hidden) return;
+    hoverCursorEl.style.setProperty("--cursor-x", `${event.clientX}px`);
+    hoverCursorEl.style.setProperty("--cursor-y", `${event.clientY}px`);
+
+    const overInteractive = Boolean(event.target.closest("button, a, .stage-top-chrome"));
+    if (overInteractive) {
+      hoverCursorEl.classList.remove("is-visible");
+      return;
+    }
+
+    hoverCursorEl.classList.add("is-visible");
+    syncHoverCursorDirection(event.clientY);
+  });
+
+  slidesView?.addEventListener("pointerleave", () => {
+    hoverCursorEl?.classList.remove("is-visible");
+  });
+
+  slideHostEl?.addEventListener("click", (event) => {
+    const actionBtn = event.target.closest("[data-stage-action]");
+    if (!actionBtn) return;
+    event.stopPropagation();
+    const action = actionBtn.getAttribute("data-stage-action");
+    if (action === "export") {
+      closeStageOverlay({ openExportAfter: true });
+    } else if (action === "replay") {
+      goToSlide(0, "prev");
+    } else if (action === "close") {
+      closeStageOverlay();
+    }
+  });
+
+  viewportEl?.addEventListener("click", (event) => {
+    if (!activeRecap || slidesView?.hidden) return;
+    if (event.target.closest("button, a")) return;
+    const isUpperHalf = event.clientY < window.innerHeight * 0.45;
+    if (isUpperHalf) {
+      if (activeSlideIndex > 0) {
+        goToSlide(activeSlideIndex - 1, "prev");
+        syncHoverCursorDirection(event.clientY);
+      }
+    } else if (activeSlideIndex < activeRecap.slides.length - 1) {
+      goToSlide(activeSlideIndex + 1, "next");
+      syncHoverCursorDirection(event.clientY);
+    }
+  });
+
+  stageOverlay.addEventListener(
+    "wheel",
+    (event) => {
+      if (!isStageOpen || slidesView?.hidden || !activeRecap) return;
+      if (Math.abs(event.deltaY) < 22) return;
+
+      const canScrollInside =
+        viewportEl &&
+        viewportEl.scrollHeight > viewportEl.clientHeight + 8 &&
+        ((event.deltaY > 0 &&
+          viewportEl.scrollTop + viewportEl.clientHeight < viewportEl.scrollHeight - 4) ||
+          (event.deltaY < 0 && viewportEl.scrollTop > 4));
+      if (canScrollInside) return;
+
+      event.preventDefault();
+      const now = performance.now();
+      if (now < wheelLockedUntil) return;
+
+      if (event.deltaY > 0 && activeSlideIndex < activeRecap.slides.length - 1) {
+        wheelLockedUntil = now + WHEEL_LOCK_MS;
+        goToSlide(activeSlideIndex + 1, "next");
+      } else if (event.deltaY < 0 && activeSlideIndex > 0) {
+        wheelLockedUntil = now + WHEEL_LOCK_MS;
+        goToSlide(activeSlideIndex - 1, "prev");
+      }
+    },
+    { passive: false }
+  );
+
+  viewportEl?.addEventListener(
+    "touchstart",
+    (event) => {
+      if (!activeRecap || slidesView?.hidden) return;
+      const touch = event.touches[0];
+      if (!touch) return;
+      touchStartMeta = {
+        x: touch.clientX,
+        y: touch.clientY,
+        scrollTop: viewportEl.scrollTop,
+      };
+    },
+    { passive: true }
+  );
+
+  viewportEl?.addEventListener(
+    "touchend",
+    (event) => {
+      if (!touchStartMeta || !activeRecap || slidesView?.hidden) return;
+      const meta = touchStartMeta;
+      touchStartMeta = null;
+      const touch = event.changedTouches[0];
+      if (!touch) return;
+
+      const deltaY = touch.clientY - meta.y;
+      const deltaX = touch.clientX - meta.x;
+      if (Math.abs(deltaY) < 46 || Math.abs(deltaY) < Math.abs(deltaX)) return;
+
+      const atBottom =
+        viewportEl.scrollTop + viewportEl.clientHeight >= viewportEl.scrollHeight - 6;
+      const atTop = meta.scrollTop <= 6 && viewportEl.scrollTop <= 6;
+
+      if (deltaY < 0 && atBottom && activeSlideIndex < activeRecap.slides.length - 1) {
+        goToSlide(activeSlideIndex + 1, "next");
+      } else if (deltaY > 0 && atTop && activeSlideIndex > 0) {
+        goToSlide(activeSlideIndex - 1, "prev");
+      }
+    },
+    { passive: true }
+  );
+
+  document.addEventListener("keydown", (event) => {
+    if (!isStageOpen) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      closeStageOverlay();
+      return;
+    }
+    if (slidesView?.hidden || !activeRecap) return;
+    if (
+      event.key === "ArrowDown" ||
+      event.key === "PageDown" ||
+      event.key === "ArrowRight" ||
+      event.key === " "
+    ) {
+      event.preventDefault();
+      if (activeSlideIndex < activeRecap.slides.length - 1) {
+        goToSlide(activeSlideIndex + 1, "next");
+      }
+    } else if (
+      event.key === "ArrowUp" ||
+      event.key === "PageUp" ||
+      event.key === "ArrowLeft"
+    ) {
+      event.preventDefault();
+      if (activeSlideIndex > 0) {
+        goToSlide(activeSlideIndex - 1, "prev");
+      }
+    } else if (event.key === "m" || event.key === "M") {
+      event.preventDefault();
+      toggleMuteState();
+    }
+  });
+
+  return {
+    openForInitialBoot: async () => {
+      showStageOverlay();
+      setStageLoadingState({
+        title: "Preparing your Wrapped",
+        label: "Fetching listening stats",
+        ratio: 0.14,
+      });
+
+      const memoryKey = `${username.toLowerCase()}:${WRAPPED_RANGE}`;
+      activeEnrichAbort?.abort();
+      currentWrappedData = null;
+      preparedRecap = null;
+      setActionButtonsLocked(true);
+
+      try {
+        const { data: wrappedRecord } = await fetchWrappedData(username, {
+          onProgressStep: (stepLabel, ratio) => {
+            setStageLoadingState({
+              title: "Preparing your Wrapped",
+              label: stepLabel,
+              ratio,
+            });
+          },
+        });
+        lastValidResults.set(memoryKey, wrappedRecord);
+        applyWrappedToDom(wrappedRecord);
+        setReportPendingState(false);
+        scheduleActionButtonsUnlock(wrappedRecord);
+        updateLoadingProgress({ visible: false });
+
+        await prepareRecapPresentation(username, wrappedRecord, (stepLabel, ratio) => {
+          setStageLoadingState({
+            title: "Preparing your Wrapped",
+            label: stepLabel,
+            ratio,
+          });
+        });
+
+        showReadyScreen(wrappedRecord);
+      } catch (err) {
+        if (err?.status === 404) {
+          window.location.replace(`/wrapped/?not_found=${encodeURIComponent(username)}`);
+          return;
+        }
+        setStageLoadingState({
+          title: "Connection issue",
+          label: formatListenBrainzError(err, username),
+          isError: true,
+        });
+      }
+    },
+    launchFromResultsButton: async () => {
+      if (!currentWrappedData) return;
+      primeDecksFromGesture();
+      showStageOverlay();
+
+      if (preparedRecap && preparedRecap.record === currentWrappedData) {
+        startPlayback(preparedRecap);
+        return;
+      }
+
+      setStageLoadingState({
+        title: "Preparing presentation",
+        label: "Caching covers & Top 10 previews",
+        ratio: 0.5,
+      });
+
+      try {
+        const recapPayload = await prepareRecapPresentation(
+          username,
+          currentWrappedData,
+          (stepLabel, ratio) => {
+            setStageLoadingState({
+              title: "Preparing presentation",
+              label: stepLabel,
+              ratio,
+            });
+          }
+        );
+        startPlayback(recapPayload);
+      } catch (err) {
+        setStageLoadingState({
+          title: "Unable to load presentation",
+          label: formatListenBrainzError(err, username),
+          isError: true,
+        });
+      }
+    },
+    bindRetry: (onRetry) => {
+      stageRetryBtn?.addEventListener("click", onRetry);
+    },
+  };
+}
+
 function initResultPage() {
   const report = document.getElementById("wrapped-report");
   if (!report) return;
@@ -1939,17 +3894,39 @@ function initResultPage() {
   addRecentUser("wrapped", username);
   document.getElementById("userDisplayName").textContent = username;
 
+  const stageController = initStageController(username);
+
+  document.getElementById("play-wrapped-btn")?.addEventListener("click", () => {
+    stageController?.launchFromResultsButton();
+  });
+
   document.getElementById("wrappedRetryBtn")?.addEventListener("click", () => {
     if (currentWrappedData && !currentWrappedData.isEnriched) {
       enrichWrappedWithHistory(activeUsername, currentWrappedData);
       return;
     }
-    loadWrapped(activeUsername);
+    loadDirectResults(activeUsername);
+  });
+
+  stageController?.bindRetry(() => {
+    if (currentWrappedData) {
+      stageController.launchFromResultsButton();
+      return;
+    }
+    stageController.openForInitialBoot();
   });
 
   initArtistImageUpload();
-  loadWrapped(username);
   initExportModal(username);
+
+  if (isIntroSkippedForever()) {
+    document.documentElement.removeAttribute("data-stage-boot");
+    loadDirectResults(username);
+  } else if (stageController) {
+    stageController.openForInitialBoot();
+  } else {
+    loadDirectResults(username);
+  }
 }
 
 function initPreviewSlideshow() {
@@ -1968,6 +3945,7 @@ function initPreviewSlideshow() {
 }
 
 document.addEventListener("DOMContentLoaded", () => {
+  ensureStageNoiseTexture();
   initLandingForm();
   initPreviewSlideshow();
   initResultPage();

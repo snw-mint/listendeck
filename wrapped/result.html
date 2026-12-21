@@ -29,6 +29,14 @@
   <link rel="manifest" href="/site.webmanifest">
   <link rel="stylesheet" href="/shared/global.css" />
   <link rel="stylesheet" href="/wrapped/wrapped.css" />
+  <script>
+    try {
+      const hasUser = new URLSearchParams(window.location.search).get("user");
+      if (hasUser && localStorage.getItem("ld_wrapped_skip_intro") !== "1") {
+        document.documentElement.setAttribute("data-stage-boot", "open");
+      }
+    } catch {}
+  </script>
 </head>
 
 <body>
@@ -76,7 +84,14 @@
       </div>
     </div>
 
-    <div id="wrapped-report">
+    <div id="wrappedInlineLoader" class="wrapped-inline-loader" hidden>
+      <span class="stage-loader-spin">
+        <animate-icons name="loader-circle" size="28"></animate-icons>
+      </span>
+      <span id="wrappedInlineLoaderText">Loading your Wrapped</span>
+    </div>
+
+    <div id="wrapped-report" class="is-pending">
       <section class="user-cover-section">
         <div id="wrappedBannerProgress" class="wrapped-banner-progress" aria-hidden="true">
           <div id="wrappedBannerBar" class="wrapped-banner-bar"></div>
@@ -93,28 +108,32 @@
               <div class="stats-cards-container">
                 <div class="stat-card">
                   <span class="stat-title">Listens</span>
-                  <span id="userScrobbles" class="stat-value skeleton skeleton-text"></span>
+                  <span id="userScrobbles" class="stat-value">—</span>
                 </div>
                 <div class="stat-card">
                   <span class="stat-title">Minutes</span>
-                  <span id="userMinutes" class="stat-value skeleton skeleton-text"></span>
+                  <span id="userMinutes" class="stat-value">—</span>
                 </div>
                 <div class="stat-card">
                   <span class="stat-title">Daily Avg</span>
-                  <span id="userDailyAvg" class="stat-value skeleton skeleton-text"></span>
+                  <span id="userDailyAvg" class="stat-value">—</span>
                 </div>
                 <div class="stat-card">
                   <span class="stat-title">Vibe</span>
-                  <span id="userVibe" class="stat-value skeleton skeleton-text"></span>
+                  <span id="userVibe" class="stat-value">—</span>
                 </div>
                 <div class="stat-card">
                   <span class="stat-title">Obsession</span>
-                  <span id="userObsession" class="stat-value skeleton skeleton-text"></span>
+                  <span id="userObsession" class="stat-value">—</span>
                 </div>
               </div>
             </div>
 
             <div class="charts-actions">
+              <button id="play-wrapped-btn" type="button" class="play-recap-btn" disabled>
+                <animate-icons name="play" size="17"></animate-icons>
+                <span>Play</span>
+              </button>
               <button id="export-wrapped-btn" type="button" class="export-btn" disabled>
                 <animate-icons name="download" size="18"></animate-icons>
                 <span>Export</span>
@@ -130,191 +149,17 @@
             <h2>Top Artists<span class="logo-dot">.</span></h2>
             <input type="file" id="artistImageUploadInput"
               accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp" hidden />
-            <div class="lista-top" id="listTopArtists">
-              <div class="chart-item top-1 is-skeleton">
-                <div class="top1-skeleton-bg skeleton"></div>
-                <div class="text-content"><span class="skeleton skeleton-text"
-                    style="width: 150px; height: 20px;"></span><span class="skeleton skeleton-text"
-                    style="width: 100px; height: 14px; margin-top: 8px;"></span></div>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#2</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 145px; height: 14px;"></span></div><span class="skeleton skeleton-text"
-                  style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#3</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 165px; height: 14px;"></span></div><span class="skeleton skeleton-text"
-                  style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#4</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 130px; height: 14px;"></span></div><span class="skeleton skeleton-text"
-                  style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#5</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 155px; height: 14px;"></span></div><span class="skeleton skeleton-text"
-                  style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#6</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 140px; height: 14px;"></span></div><span class="skeleton skeleton-text"
-                  style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#7</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 170px; height: 14px;"></span></div><span class="skeleton skeleton-text"
-                  style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#8</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 125px; height: 14px;"></span></div><span class="skeleton skeleton-text"
-                  style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#9</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 150px; height: 14px;"></span></div><span class="skeleton skeleton-text"
-                  style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#10</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 135px; height: 14px;"></span></div><span class="skeleton skeleton-text"
-                  style="width: 30px; height: 12px;"></span>
-              </div>
-            </div>
+            <div class="lista-top" id="listTopArtists"></div>
           </section>
 
           <section class="chart-card" id="cardTracks">
             <h2>Top Songs<span class="logo-dot">.</span></h2>
-            <div class="lista-top" id="listTopTracks">
-              <div class="chart-item top-1 is-skeleton">
-                <div class="top1-skeleton-bg skeleton"></div>
-                <div class="text-content"><span class="skeleton skeleton-text"
-                    style="width: 150px; height: 20px;"></span><span class="skeleton skeleton-text"
-                    style="width: 100px; height: 14px; margin-top: 8px;"></span></div>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#2</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 145px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 94px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#3</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 165px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 107px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#4</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 130px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 85px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#5</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 155px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 101px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#6</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 140px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 91px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#7</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 170px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 111px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#8</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 125px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 81px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#9</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 150px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 98px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#10</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 135px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 88px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-            </div>
+            <div class="lista-top" id="listTopTracks"></div>
           </section>
 
           <section class="chart-card" id="cardAlbums">
             <h2>Top Albums<span class="logo-dot">.</span></h2>
-            <div class="lista-top" id="listTopAlbums">
-              <div class="chart-item top-1 is-skeleton">
-                <div class="top1-skeleton-bg skeleton"></div>
-                <div class="text-content"><span class="skeleton skeleton-text"
-                    style="width: 150px; height: 20px;"></span><span class="skeleton skeleton-text"
-                    style="width: 100px; height: 14px; margin-top: 8px;"></span></div>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#2</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 145px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 94px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#3</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 165px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 107px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#4</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 130px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 85px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#5</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 155px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 101px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#6</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 140px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 91px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#7</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 170px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 111px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#8</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 125px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 81px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#9</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 150px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 98px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-              <div class="chart-item"><span class="chart-rank">#10</span>
-                <div class="chart-row-text"><span class="skeleton skeleton-text"
-                    style="width: 135px; height: 14px;"></span><span class="skeleton skeleton-text"
-                    style="width: 88px; height: 11px; margin-top: 4px;"></span></div><span
-                  class="skeleton skeleton-text" style="width: 30px; height: 12px;"></span>
-              </div>
-            </div>
+            <div class="lista-top" id="listTopAlbums"></div>
           </section>
         </div>
       </section>
@@ -629,6 +474,75 @@
       </div>
     </div>
   </footer>
+
+  <div id="wrappedStage" class="wrapped-stage" data-mesh-variant="aurora" role="dialog" aria-modal="true" aria-label="Wrapped recap" hidden>
+    <div class="wrapped-stage-mesh" aria-hidden="true">
+      <div class="wrapped-smoke-plume wrapped-smoke-plume--1"></div>
+      <div class="wrapped-smoke-plume wrapped-smoke-plume--2"></div>
+      <div class="wrapped-smoke-plume wrapped-smoke-plume--3"></div>
+      <div class="wrapped-smoke-plume wrapped-smoke-plume--4"></div>
+      <div class="wrapped-smoke-plume wrapped-smoke-plume--5"></div>
+    </div>
+    <div class="wrapped-stage-grain" aria-hidden="true"></div>
+
+    <div id="stageViewLoading" class="stage-center-panel">
+      <span id="stageLoaderIcon" class="stage-loader-spin">
+        <animate-icons name="loader-circle" size="40"></animate-icons>
+      </span>
+      <h2 id="stageLoadTitle" class="stage-panel-title">Preparing your Wrapped</h2>
+      <p id="stageLoadLabel" class="stage-load-label">Fetching listening stats</p>
+      <div id="stageLoadTrack" class="stage-load-track">
+        <div id="stageLoadFill" class="stage-load-fill"></div>
+      </div>
+      <div id="stageErrorActions" class="stage-error-actions" hidden>
+        <button id="stageRetryBtn" type="button" class="stage-primary-pill">
+          <animate-icons name="rotate-ccw" size="18"></animate-icons>
+          <span>Try Again</span>
+        </button>
+        <a href="/wrapped/" class="stage-skip-link">Back to search</a>
+      </div>
+    </div>
+
+    <div id="stageViewReady" class="stage-center-panel stage-ready-panel" hidden>
+      <span id="stageReadyYear" class="stage-eyebrow">2026 WRAPPED</span>
+      <h2 id="stageReadyUser" class="stage-ready-user">@user</h2>
+      <button id="stagePlayBtn" type="button" class="stage-primary-pill stage-play-pill">
+        <animate-icons name="play" size="22"></animate-icons>
+        <span>Play</span>
+      </button>
+      <button id="stageSkipForeverBtn" type="button" class="stage-skip-link">
+        Skip presentation and go directly to results
+      </button>
+    </div>
+
+    <div id="stageViewSlides" class="stage-slides-shell" hidden>
+      <header class="stage-top-chrome">
+        <div class="stage-brand-group">
+          <span class="stage-brand-word">listendeck<span class="logo-dot">.</span></span>
+          <span id="stageTrackBadge" class="stage-track-badge" hidden>
+            <animate-icons name="audio-lines" size="16"></animate-icons>
+            <span id="stageTrackLabel" class="stage-track-label"></span>
+          </span>
+        </div>
+        <div class="stage-action-group">
+          <button id="stageMuteBtn" type="button" class="stage-control-btn" aria-label="Mute audio" hidden>
+            <animate-icons name="volume-2" size="19"></animate-icons>
+          </button>
+          <button id="stageCloseBtn" type="button" class="stage-control-btn" aria-label="Close presentation">
+            <animate-icons name="x" size="19"></animate-icons>
+          </button>
+        </div>
+      </header>
+
+      <div id="stageViewport" class="stage-viewport">
+        <div id="stageSlideHost" class="stage-slide-host" aria-live="polite"></div>
+      </div>
+
+      <div id="stageHoverCursor" class="stage-hover-cursor" aria-hidden="true">
+        <animate-icons id="stageHoverIcon" name="arrow-down" size="24"></animate-icons>
+      </div>
+    </div>
+  </div>
 
   <script type="module" src="/shared/header.js"></script>
   <script type="module" src="/wrapped/wrapped.js"></script>
