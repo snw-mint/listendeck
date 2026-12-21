@@ -16,7 +16,6 @@ const FALLBACK_DURATION_MS = 3.5 * 60 * 1000;
 const LISTENS_PAGE_SIZE = 1000;
 const MAX_WRAPPED_PAGES = 50;
 const PRELOAD_HISTORY_PAGES = 6;
-const CROSSFADE_DURATION_MS = 850;
 const WHEEL_LOCK_MS = 620;
 const SKIP_INTRO_STORAGE_KEY = "ld_wrapped_skip_intro";
 const DEFAULT_STAGE_MESH = Object.freeze({
@@ -996,30 +995,143 @@ async function fetchWrappedData(username, { onProgressStep } = {}) {
   return { data, fromCache: false };
 }
 
+function renderHighlightMinutesClub(wrappedRecord) {
+  const host = document.getElementById("highlightMinutesClub");
+  if (!host) return;
+  const stats = wrappedRecord.stats;
+  const minutesTitle = stats.minutesExact ? "" : ` title="Estimated from listen count"`;
+  host.innerHTML = `
+    <div class="highlight-minutes-top">
+      <span class="highlight-minutes-number"${minutesTitle}>${escapeHtml(stats.minutes)}</span>
+      <span class="highlight-minutes-unit">minutes listened</span>
+    </div>
+    <div class="highlight-club-row">
+      <span class="highlight-kicker">Listening Club</span>
+      <strong class="highlight-club-name">${escapeHtml(stats.club || "Listener Club")}</strong>
+    </div>
+    <div class="highlight-minutes-foot">
+      <div class="highlight-mini-stat">
+        <strong>${escapeHtml(stats.listens)}</strong>
+        <span>Listens</span>
+      </div>
+      <div class="highlight-mini-stat">
+        <strong>${formatNumber(stats.totalHours)}</strong>
+        <span>Hours</span>
+      </div>
+      <div class="highlight-mini-stat">
+        <strong>${escapeHtml(stats.dailyAvg)}</strong>
+        <span>Daily Avg</span>
+      </div>
+    </div>
+  `;
+}
+
+function renderHighlightObsession(wrappedRecord) {
+  const host = document.getElementById("highlightObsession");
+  if (!host) return;
+  const stats = wrappedRecord.stats;
+  if (!stats.obsessionTrack) {
+    const emptyText = activeEnrichAbort
+      ? "Syncing listening history..."
+      : "No obsession track recorded yet.";
+    host.innerHTML = `<div class="highlight-empty">${escapeHtml(emptyText)}</div>`;
+    return;
+  }
+
+  const streakDays = Number(stats.obsessionDays || 0);
+  const obsessionPlays = Number(stats.obsessionPlays || 0);
+  const metaText = streakDays > 1
+    ? `${formatNumber(streakDays)} days in a row${obsessionPlays > 0 ? ` · ${formatNumber(obsessionPlays)} plays` : ""}`
+    : obsessionPlays > 0
+      ? `${formatNumber(obsessionPlays)} plays`
+      : "";
+  const coverUrl = stats.obsessionCover || "";
+
+  host.innerHTML = `
+    <div class="highlight-obsession-main">
+      <div class="highlight-obsession-cover">
+        ${coverUrl ? `<img src="${escapeHtml(coverUrl)}" alt="" crossorigin="anonymous" />` : ""}
+      </div>
+      <div class="highlight-obsession-meta">
+        <span class="highlight-kicker">Most Consecutive Days</span>
+        <strong class="highlight-obsession-title">${escapeHtml(cleanReportTitle(stats.obsessionTrack))}</strong>
+        ${stats.obsessionArtist ? `<span class="highlight-obsession-artist">${escapeHtml(stats.obsessionArtist)}</span>` : ""}
+      </div>
+    </div>
+    ${metaText ? `<div class="highlight-obsession-foot">${escapeHtml(metaText)}</div>` : ""}
+  `;
+
+  const imgEl = host.querySelector("img");
+  if (imgEl) attachImageFadeIn(imgEl);
+}
+
+function renderHighlightGenres(wrappedRecord) {
+  const host = document.getElementById("highlightGenres");
+  if (!host) return;
+  const genres = wrappedRecord.genresOfficial;
+  if (!Array.isArray(genres)) {
+    host.innerHTML = `<div class="highlight-empty">Loading top genres...</div>`;
+    return;
+  }
+  if (!genres.length) {
+    host.innerHTML = `<div class="highlight-empty">${escapeHtml(wrappedRecord.stats.vibe || "Eclectic")}</div>`;
+    return;
+  }
+
+  const topFive = genres.slice(0, 5);
+  const maxPct = Math.max(...topFive.map((entry) => entry.pct), 1);
+
+  host.innerHTML = topFive
+    .map((entry, idx) => {
+      const rank = idx + 1;
+      const widthPct = Math.max(10, Math.round((entry.pct / maxPct) * 100));
+      const leadClass = rank === 1 ? " is-lead" : "";
+      return `
+        <div class="highlight-genre-row${leadClass}">
+          <div class="highlight-genre-top">
+            <span class="highlight-genre-name">
+              <span class="highlight-genre-rank">#${rank}</span>
+              ${escapeHtml(entry.name)}
+            </span>
+            <span class="highlight-genre-pct">${entry.pct}%</span>
+          </div>
+          <div class="highlight-genre-track">
+            <div class="highlight-genre-fill" style="width: ${widthPct}%"></div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function hydrateHighlightExtras(username, wrappedRecord) {
+  if (!username || !wrappedRecord) return;
+
+  if (!Array.isArray(wrappedRecord.genresOfficial)) {
+    ensureTopGenres(wrappedRecord, username, { onlyOfficialGenres: true })
+      .then(() => {
+        if (currentWrappedData === wrappedRecord) {
+          renderHighlightGenres(wrappedRecord);
+        }
+      })
+      .catch(() => {});
+  }
+
+  if (wrappedRecord.stats.obsessionTrack && !wrappedRecord.stats.obsessionCover) {
+    ensureObsessionCover(wrappedRecord, username)
+      .then(() => {
+        if (currentWrappedData === wrappedRecord) {
+          renderHighlightObsession(wrappedRecord);
+        }
+      })
+      .catch(() => {});
+  }
+}
+
 function updateStatsDom(wrappedRecord) {
-  document.getElementById("userScrobbles").textContent = wrappedRecord.stats.listens;
-  const minutesEl = document.getElementById("userMinutes");
-  minutesEl.textContent = wrappedRecord.stats.minutes;
-  if (wrappedRecord.stats.minutesExact) {
-    minutesEl.removeAttribute("title");
-  } else {
-    minutesEl.setAttribute("title", "Estimated from listen count");
-  }
-
-  const obsessionEl = document.getElementById("userObsession");
-  const obsessionName = wrappedRecord.stats.obsessionTrack || wrappedRecord.stats.obsession || "—";
-  obsessionEl.textContent = obsessionName;
-  if (wrappedRecord.stats.obsessionTrack) {
-    const fullTitle = wrappedRecord.stats.obsessionArtist
-      ? `${wrappedRecord.stats.obsessionTrack} · ${wrappedRecord.stats.obsessionArtist}`
-      : wrappedRecord.stats.obsessionTrack;
-    obsessionEl.setAttribute("title", fullTitle);
-  } else {
-    obsessionEl.removeAttribute("title");
-  }
-
-  document.getElementById("userDailyAvg").textContent = wrappedRecord.stats.dailyAvg;
-  document.getElementById("userVibe").textContent = wrappedRecord.stats.vibe;
+  renderHighlightMinutesClub(wrappedRecord);
+  renderHighlightObsession(wrappedRecord);
+  renderHighlightGenres(wrappedRecord);
 }
 
 function applyAggregatedHistory(wrappedRecord, aggregated, completed) {
@@ -1100,6 +1212,7 @@ async function enrichWrappedWithHistory(username, wrappedRecord, { resumeState =
     }
     persistWrappedCache(username, wrappedRecord);
     updateStatsDom(wrappedRecord);
+    hydrateHighlightExtras(username, wrappedRecord);
     if (showBanner) {
       updateLoadingProgress({ visible: false });
     }
@@ -1109,7 +1222,10 @@ async function enrichWrappedWithHistory(username, wrappedRecord, { resumeState =
       window.location.replace(`/wrapped/?not_found=${encodeURIComponent(username)}`);
       return;
     }
-    document.getElementById("userObsession").textContent = wrappedRecord.stats.obsessionTrack || "—";
+    if (activeEnrichAbort === controller) {
+      activeEnrichAbort = null;
+    }
+    renderHighlightObsession(wrappedRecord);
     if (showBanner) {
       updateLoadingProgress({
         visible: true,
@@ -1145,6 +1261,7 @@ function applyWrappedToDom(wrappedRecord) {
   renderWrappedList(document.getElementById("listTopArtists"), wrappedRecord.artists, { allowImageUpload: true });
   renderWrappedList(document.getElementById("listTopTracks"), wrappedRecord.tracks);
   renderWrappedList(document.getElementById("listTopAlbums"), wrappedRecord.albums);
+  hydrateHighlightExtras(activeUsername, wrappedRecord);
 }
 
 function initArtistImageUpload() {
@@ -1315,12 +1432,11 @@ async function loadDirectResults(username) {
     }
     setReportPendingState(false);
     setActionButtonsLocked(true);
-    document.getElementById("userScrobbles").textContent = "—";
-    document.getElementById("userMinutes").textContent = "—";
-    document.getElementById("userObsession").textContent = "—";
-    document.getElementById("userDailyAvg").textContent = "—";
-    document.getElementById("userVibe").textContent = "—";
     const msg = formatListenBrainzError(err, username);
+    ["highlightMinutesClub", "highlightObsession", "highlightGenres"].forEach((id) => {
+      const box = document.getElementById(id);
+      if (box) box.innerHTML = `<div class="highlight-empty">${escapeHtml(msg)}</div>`;
+    });
     renderEmpty(listArtists, msg);
     renderEmpty(listTracks, msg);
     renderEmpty(listAlbums, msg);
@@ -2325,41 +2441,26 @@ async function preloadAudioPreview(rawUrl) {
     return cachedAudioObjectUrls.get(rawUrl);
   }
 
-  try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 4500);
-    const res = await fetch(rawUrl, { signal: controller.signal });
-    clearTimeout(timer);
-    if (res.ok) {
-      const audioBlob = await res.blob();
-      if (audioBlob.size > 0) {
-        const objectUrl = URL.createObjectURL(audioBlob);
-        cachedAudioObjectUrls.set(rawUrl, objectUrl);
-        return objectUrl;
-      }
-    }
-  } catch {
-  }
-
   return new Promise((resolve) => {
     const audioProbe = new Audio();
-    audioProbe.preload = "auto";
+    audioProbe.preload = "metadata";
     let settled = false;
     const finish = (resolvedUrl) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      audioProbe.removeAttribute("src");
+      audioProbe.load();
       if (resolvedUrl) {
         cachedAudioObjectUrls.set(rawUrl, resolvedUrl);
       }
       resolve(resolvedUrl);
     };
-    const timer = setTimeout(() => finish(rawUrl), 3500);
-    audioProbe.addEventListener("canplaythrough", () => finish(rawUrl), { once: true });
-    audioProbe.addEventListener("loadeddata", () => finish(rawUrl), { once: true });
+    const timer = setTimeout(() => finish(rawUrl), 2500);
+    audioProbe.addEventListener("loadedmetadata", () => finish(rawUrl), { once: true });
+    audioProbe.addEventListener("canplay", () => finish(rawUrl), { once: true });
     audioProbe.addEventListener("error", () => finish(""), { once: true });
     audioProbe.src = rawUrl;
-    audioProbe.load();
   });
 }
 
@@ -2404,96 +2505,6 @@ function renderTopTenListMarkup(entries, { roundMedia = false, showSubtitle = fa
     .join("");
 
   return `<div class="stage-topten-list">${rowsHtml}</div>`;
-}
-
-function assignSlidePreviewTracks(
-  previewPool,
-  obsessionAudioEntry,
-  topArtistName,
-  topAlbumName,
-  breakoutArtistName = ""
-) {
-  if (!previewPool.length && !obsessionAudioEntry) {
-    return {
-      intro: null,
-      minutes: null,
-      comparison: null,
-      genres: null,
-      obsession: null,
-      artists: null,
-      breakout: null,
-      albums: null,
-      songs: null,
-      recap: null,
-    };
-  }
-
-  const usedUrls = new Set();
-  const pickTrack = (predicate = null) => {
-    if (predicate) {
-      const unusedMatch = previewPool.find((item) => !usedUrls.has(item.src) && predicate(item));
-      if (unusedMatch) {
-        usedUrls.add(unusedMatch.src);
-        return unusedMatch;
-      }
-    }
-    const nextUnused = previewPool.find((item) => !usedUrls.has(item.src));
-    if (nextUnused) {
-      usedUrls.add(nextUnused.src);
-      return nextUnused;
-    }
-    if (predicate) {
-      const anyMatch = previewPool.find(predicate);
-      if (anyMatch) return anyMatch;
-    }
-    return previewPool[usedUrls.size % previewPool.length] || obsessionAudioEntry || null;
-  };
-
-  const songsTrack = previewPool[0] || obsessionAudioEntry;
-  if (songsTrack?.src) {
-    usedUrls.add(songsTrack.src);
-  }
-
-  let obsessionTrack = obsessionAudioEntry;
-  if (obsessionTrack?.src && !usedUrls.has(obsessionTrack.src)) {
-    usedUrls.add(obsessionTrack.src);
-  } else if (!obsessionTrack?.src) {
-    obsessionTrack = pickTrack();
-  }
-
-  const normalizedTopArtist = normalizeMatch(topArtistName);
-  const artistsTrack = pickTrack(
-    (entry) => normalizedTopArtist && normalizeMatch(entry.artist).includes(normalizedTopArtist)
-  );
-
-  const normalizedBreakoutArtist = normalizeMatch(breakoutArtistName);
-  const breakoutTrack = normalizedBreakoutArtist
-    ? pickTrack((entry) => normalizeMatch(entry.artist).includes(normalizedBreakoutArtist))
-    : null;
-
-  const normalizedTopAlbum = normalizeMatch(topAlbumName);
-  const albumsTrack = pickTrack(
-    (entry) => normalizedTopAlbum && normalizeMatch(entry.album).includes(normalizedTopAlbum)
-  );
-
-  const introTrack = pickTrack();
-  const minutesTrack = pickTrack();
-  const comparisonTrack = pickTrack();
-  const genresTrack = pickTrack();
-  const recapTrack = pickTrack();
-
-  return {
-    intro: introTrack,
-    minutes: minutesTrack,
-    comparison: comparisonTrack,
-    genres: genresTrack,
-    obsession: obsessionTrack,
-    artists: artistsTrack,
-    breakout: breakoutTrack,
-    albums: albumsTrack,
-    songs: songsTrack,
-    recap: recapTrack,
-  };
 }
 
 async function fetchLastYearSummary(username, currentYear) {
@@ -2558,7 +2569,6 @@ function buildRecapSlides({
   lastYearSummary,
   breakoutArtist,
   palettes,
-  slideAudioMap,
 }) {
   const year = wrappedRecord.year || new Date().getFullYear();
   const stats = wrappedRecord.stats;
@@ -2591,7 +2601,7 @@ function buildRecapSlides({
   recapSlides.push({
     id: "intro",
     palette: DEFAULT_STAGE_MESH,
-    audioEntry: slideAudioMap.intro,
+    audioEntry: null,
     renderHtml: (direction) => `
       <div class="stage-slide" data-dir="${direction}">
         <div class="stage-intro-layout">
@@ -2612,7 +2622,7 @@ function buildRecapSlides({
   recapSlides.push({
     id: "minutes",
     palette: TIME_STAGE_MESH,
-    audioEntry: slideAudioMap.minutes,
+    audioEntry: null,
     renderHtml: (direction) => `
       <div class="stage-slide" data-dir="${direction}">
         <div class="stage-split-layout">
@@ -2689,7 +2699,7 @@ function buildRecapSlides({
     recapSlides.push({
       id: "comparison",
       palette: COMPARE_STAGE_MESH,
-      audioEntry: slideAudioMap.comparison,
+      audioEntry: null,
       renderHtml: (direction) => `
         <div class="stage-slide" data-dir="${direction}">
           <div class="stage-split-layout">
@@ -2746,7 +2756,7 @@ function buildRecapSlides({
     recapSlides.push({
       id: "genres",
       palette: GENRES_STAGE_MESH,
-      audioEntry: slideAudioMap.genres,
+      audioEntry: null,
       renderHtml: (direction) => `
         <div class="stage-slide" data-dir="${direction}">
           <div class="stage-genres-layout">
@@ -2771,7 +2781,7 @@ function buildRecapSlides({
     recapSlides.push({
       id: "obsession",
       palette: palettes.obsession,
-      audioEntry: slideAudioMap.obsession,
+      audioEntry: null,
       renderHtml: (direction) => `
         <div class="stage-slide" data-dir="${direction}">
           <div class="stage-split-layout">
@@ -2811,7 +2821,7 @@ function buildRecapSlides({
     recapSlides.push({
       id: "artists",
       palette: palettes.artist,
-      audioEntry: slideAudioMap.artists,
+      audioEntry: null,
       renderHtml: (direction) => `
         <div class="stage-slide" data-dir="${direction}">
           <div class="stage-ranking-layout">
@@ -2846,7 +2856,7 @@ function buildRecapSlides({
     recapSlides.push({
       id: "breakout",
       palette: palettes.breakout,
-      audioEntry: slideAudioMap.breakout,
+      audioEntry: null,
       renderHtml: (direction) => `
         <div class="stage-slide" data-dir="${direction}">
           <div class="stage-split-layout">
@@ -2883,7 +2893,7 @@ function buildRecapSlides({
     recapSlides.push({
       id: "albums",
       palette: palettes.album,
-      audioEntry: slideAudioMap.albums,
+      audioEntry: null,
       renderHtml: (direction) => `
         <div class="stage-slide" data-dir="${direction}">
           <div class="stage-ranking-layout">
@@ -2913,7 +2923,7 @@ function buildRecapSlides({
     recapSlides.push({
       id: "songs",
       palette: palettes.song,
-      audioEntry: slideAudioMap.songs,
+      audioEntry: null,
       renderHtml: (direction) => `
         <div class="stage-slide" data-dir="${direction}">
           <div class="stage-ranking-layout">
@@ -2978,7 +2988,7 @@ function buildRecapSlides({
   recapSlides.push({
     id: "recap",
     palette: FINALE_STAGE_MESH,
-    audioEntry: slideAudioMap.recap,
+    audioEntry: null,
     renderHtml: (direction) => `
       <div class="stage-slide" data-dir="${direction}">
         <div class="stage-finale-poster">
@@ -3077,29 +3087,34 @@ async function prepareRecapPresentation(username, wrappedRecord, onStageStatus) 
   ]);
 
   const breakoutArtist = resolveBreakoutArtist(wrappedRecord.artists, lastYearSummary);
+  if (currentWrappedData === wrappedRecord) {
+    renderHighlightGenres(wrappedRecord);
+    renderHighlightObsession(wrappedRecord);
+  }
 
-  onStageStatus?.("Loading Top 10 audio previews", 0.78);
-  const topTenTracks = wrappedRecord.tracks.slice(0, 10);
-  const obsessionTitle = wrappedRecord.stats.obsessionTrack;
-  const obsessionArtist = wrappedRecord.stats.obsessionArtist;
-  const obsessionInTopTen = topTenTracks.some(
-    (entry) =>
-      obsessionTitle &&
-      entry.title.toLowerCase() === obsessionTitle.toLowerCase() &&
-      entry.subtitle.toLowerCase() === obsessionArtist.toLowerCase()
-  );
+  onStageStatus?.("Loading soundtrack", 0.78);
+  let chosenTrackMeta = null;
+  let chosenRawPreview = "";
 
-  const [rawTopTenPreviews, rawObsessionPreview, fallbackArtistPreview] = await Promise.all([
-    Promise.all(
-      topTenTracks.map((trackEntry) => resolveTrackPreviewUrl(trackEntry.title, trackEntry.subtitle))
-    ),
-    obsessionTitle && !obsessionInTopTen
-      ? resolveTrackPreviewUrl(obsessionTitle, obsessionArtist)
-      : Promise.resolve(""),
-    !topTenTracks.length && wrappedRecord.artists[0]
-      ? resolveArtistPreviewUrl(wrappedRecord.artists[0].title)
-      : Promise.resolve(""),
-  ]);
+  for (const trackEntry of wrappedRecord.tracks.slice(0, 5)) {
+    const rawPreview = await resolveTrackPreviewUrl(trackEntry.title, trackEntry.subtitle);
+    if (rawPreview) {
+      const cleanTitle = cleanReportTitle(trackEntry.title);
+      chosenRawPreview = rawPreview;
+      chosenTrackMeta = {
+        label: trackEntry.subtitle ? `${cleanTitle} · ${trackEntry.subtitle}` : cleanTitle,
+      };
+      break;
+    }
+  }
+
+  if (!chosenRawPreview && wrappedRecord.artists[0]) {
+    const fallbackArtistPreview = await resolveArtistPreviewUrl(wrappedRecord.artists[0].title);
+    if (fallbackArtistPreview) {
+      chosenRawPreview = fallbackArtistPreview;
+      chosenTrackMeta = { label: wrappedRecord.artists[0].title };
+    }
+  }
 
   const heroArtistCover = customArtistImage || wrappedRecord.artists[0]?.cover || "";
   const leadAlbumCover = wrappedRecord.albums[0]?.cover || "";
@@ -3113,18 +3128,14 @@ async function prepareRecapPresentation(username, wrappedRecord, onStageStatus) 
   wrappedRecord.albums.slice(1, 10).forEach((entry) => entry.cover && secondaryImages.add(entry.cover));
   wrappedRecord.tracks.slice(1, 10).forEach((entry) => entry.cover && secondaryImages.add(entry.cover));
 
-  const uniqueRawPreviews = Array.from(
-    new Set([...rawTopTenPreviews, rawObsessionPreview, fallbackArtistPreview].filter(Boolean))
-  );
-
-  onStageStatus?.("Caching covers & Top 10 previews", 0.88);
+  onStageStatus?.("Caching covers & soundtrack", 0.88);
   const [
     artistPalette,
     breakoutPalette,
     albumPalette,
     songPalette,
     obsessionPalette,
-    cachedPreviewResults,
+    cachedTopPreview,
   ] = await Promise.all([
     preloadSlideImage(heroArtistCover, { extractPalette: true, variant: "flare" }),
     breakoutCover
@@ -3133,89 +3144,14 @@ async function prepareRecapPresentation(username, wrappedRecord, onStageStatus) 
     preloadSlideImage(leadAlbumCover, { extractPalette: true, variant: "drift" }),
     preloadSlideImage(leadSongCover, { extractPalette: true, variant: "aurora" }),
     preloadSlideImage(obsessionCover, { extractPalette: true, variant: "horizon" }),
-    Promise.all(
-      uniqueRawPreviews.map(async (rawUrl) => [rawUrl, await preloadAudioPreview(rawUrl)])
-    ),
+    chosenRawPreview ? preloadAudioPreview(chosenRawPreview) : Promise.resolve(""),
     ...Array.from(secondaryImages).map((imgUrl) => preloadSlideImage(imgUrl)),
   ]);
 
-  const resolvedAudioByRaw = new Map(cachedPreviewResults);
-  const previewPool = [];
-  const seenPreviewSrc = new Set();
-
-  topTenTracks.forEach((trackEntry, idx) => {
-    const rawUrl = rawTopTenPreviews[idx];
-    const cachedSrc = rawUrl ? resolvedAudioByRaw.get(rawUrl) : "";
-    if (!cachedSrc || seenPreviewSrc.has(cachedSrc)) return;
-    seenPreviewSrc.add(cachedSrc);
-    const cleanTitle = cleanReportTitle(trackEntry.title);
-    previewPool.push({
-      src: cachedSrc,
-      title: cleanTitle,
-      artist: trackEntry.subtitle || "",
-      album: trackEntry.releaseName || "",
-      label: trackEntry.subtitle ? `${cleanTitle} · ${trackEntry.subtitle}` : cleanTitle,
-    });
-  });
-
-  if (!previewPool.length && fallbackArtistPreview) {
-    const cachedFallback = resolvedAudioByRaw.get(fallbackArtistPreview);
-    if (cachedFallback) {
-      previewPool.push({
-        src: cachedFallback,
-        title: wrappedRecord.artists[0]?.title || "",
-        artist: wrappedRecord.artists[0]?.title || "",
-        album: "",
-        label: wrappedRecord.artists[0]?.title || "",
-      });
-    }
-  }
-
-  let obsessionAudioEntry = null;
-  if (obsessionTitle) {
-    if (obsessionInTopTen) {
-      const topIdx = topTenTracks.findIndex(
-        (entry) =>
-          entry.title.toLowerCase() === obsessionTitle.toLowerCase() &&
-          entry.subtitle.toLowerCase() === obsessionArtist.toLowerCase()
-      );
-      const rawMatch = topIdx >= 0 ? rawTopTenPreviews[topIdx] : "";
-      const cachedMatch = rawMatch ? resolvedAudioByRaw.get(rawMatch) : "";
-      if (cachedMatch) {
-        const cleanObs = cleanReportTitle(obsessionTitle);
-        obsessionAudioEntry = {
-          src: cachedMatch,
-          title: cleanObs,
-          artist: obsessionArtist || "",
-          album: wrappedRecord.stats.obsessionReleaseName || "",
-          label: obsessionArtist ? `${cleanObs} · ${obsessionArtist}` : cleanObs,
-        };
-      }
-    } else if (rawObsessionPreview) {
-      const cachedObs = resolvedAudioByRaw.get(rawObsessionPreview);
-      if (cachedObs) {
-        const cleanObs = cleanReportTitle(obsessionTitle);
-        obsessionAudioEntry = {
-          src: cachedObs,
-          title: cleanObs,
-          artist: obsessionArtist || "",
-          album: wrappedRecord.stats.obsessionReleaseName || "",
-          label: obsessionArtist ? `${cleanObs} · ${obsessionArtist}` : cleanObs,
-        };
-        if (!seenPreviewSrc.has(cachedObs)) {
-          previewPool.push(obsessionAudioEntry);
-        }
-      }
-    }
-  }
-
-  const slideAudioMap = assignSlidePreviewTracks(
-    previewPool,
-    obsessionAudioEntry,
-    wrappedRecord.artists[0]?.title || "",
-    wrappedRecord.albums[0]?.title || "",
-    breakoutArtist?.entry?.title || ""
-  );
+  const audioTrack =
+    cachedTopPreview && chosenTrackMeta
+      ? { src: cachedTopPreview, label: chosenTrackMeta.label }
+      : null;
 
   const slides = buildRecapSlides({
     username,
@@ -3231,7 +3167,6 @@ async function prepareRecapPresentation(username, wrappedRecord, onStageStatus) 
       song: songPalette,
       obsession: obsessionPalette,
     },
-    slideAudioMap,
   });
 
   onStageStatus?.("Ready", 1);
@@ -3239,8 +3174,8 @@ async function prepareRecapPresentation(username, wrappedRecord, onStageStatus) 
   preparedRecap = {
     record: wrappedRecord,
     slides,
-    previewPool,
-    hasAudio: previewPool.length > 0 || Boolean(obsessionAudioEntry?.src),
+    audioTrack,
+    hasAudio: Boolean(audioTrack?.src),
   };
 
   if (pendingHistoryResume && !wrappedRecord.isEnriched) {
@@ -3280,19 +3215,12 @@ function initStageController(username) {
 
   if (!stageOverlay) return null;
 
-  const createDeck = () => {
-    const audioEl = new Audio();
-    audioEl.preload = "auto";
-    audioEl.loop = false;
-    return audioEl;
-  };
-
-  const audioDecks = [createDeck(), createDeck()];
+  const stageAudio = new Audio();
+  stageAudio.preload = "auto";
+  stageAudio.loop = true;
   const targetAudioVolume = 0.78;
-  let activeDeckIndex = 0;
-  let activeAudioSrc = "";
-  let crossfadeToken = 0;
-  let autoRotateTriggered = false;
+  let audioToken = 0;
+  let activeFadeRafId = 0;
 
   let activeRecap = null;
   let activeSlideIndex = 0;
@@ -3356,176 +3284,118 @@ function initStageController(username) {
     }
   };
 
-  const primeDecksFromGesture = () => {
-    audioDecks.forEach((deck) => {
-      if (!deck.getAttribute("src")) {
-        deck.src = SILENT_WAV_URI;
-      }
-      deck.muted = false;
-      deck.volume = 0;
-      const attempt = deck.play();
-      if (attempt && typeof attempt.then === "function") {
-        attempt
-          .then(() => {
-            if (!activeAudioSrc) {
-              deck.pause();
-            }
-          })
-          .catch(() => {});
-      }
-    });
+  const cancelActiveFade = () => {
+    if (activeFadeRafId) {
+      cancelAnimationFrame(activeFadeRafId);
+      activeFadeRafId = 0;
+    }
   };
 
-  const stopAllAudio = async () => {
-    crossfadeToken += 1;
-    const token = crossfadeToken;
-    activeAudioSrc = "";
-    const startVolumes = audioDecks.map((deck) => (deck.paused ? 0 : deck.volume));
-    const hasPlayingDeck = audioDecks.some((deck) => !deck.paused && deck.volume > 0.01);
+  const unlockAudioForAsyncStart = () => {
+    if (stageAudio.dataset.trackSrc) return;
+    stageAudio.src = SILENT_WAV_URI;
+    stageAudio.muted = true;
+    stageAudio.volume = 0;
+    const attempt = stageAudio.play();
+    if (attempt && typeof attempt.then === "function") {
+      attempt
+        .then(() => {
+          if (!stageAudio.dataset.trackSrc) {
+            stageAudio.pause();
+          }
+        })
+        .catch(() => {});
+    }
+  };
 
-    if (hasPlayingDeck) {
+  const stopStageAudio = async () => {
+    cancelActiveFade();
+    audioToken += 1;
+    const token = audioToken;
+    const startVolume = stageAudio.paused ? 0 : stageAudio.volume;
+
+    if (!stageAudio.paused && startVolume > 0.01) {
       await new Promise((resolve) => {
         const startTs = performance.now();
         const step = (now) => {
-          if (token !== crossfadeToken) {
+          if (token !== audioToken) {
+            activeFadeRafId = 0;
             resolve();
             return;
           }
-          const t = Math.min(1, (now - startTs) / 220);
-          audioDecks.forEach((deck, idx) => {
-            deck.volume = Math.max(0, startVolumes[idx] * (1 - t));
-          });
+          const t = Math.min(1, (now - startTs) / 200);
+          stageAudio.volume = Math.max(0, startVolume * (1 - t));
           if (t < 1) {
-            requestAnimationFrame(step);
+            activeFadeRafId = requestAnimationFrame(step);
           } else {
+            activeFadeRafId = 0;
             resolve();
           }
         };
-        requestAnimationFrame(step);
+        activeFadeRafId = requestAnimationFrame(step);
       });
     }
 
-    if (token === crossfadeToken) {
-      audioDecks.forEach((deck) => {
-        deck.pause();
-        deck.removeAttribute("src");
-      });
+    if (token === audioToken) {
+      stageAudio.pause();
+      stageAudio.volume = 0;
+      stageAudio.dataset.trackSrc = "";
+      stageAudio.removeAttribute("src");
+      stageAudio.load();
     }
   };
 
-  const crossfadeToAudioEntry = async (audioEntry) => {
-    if (!audioEntry?.src) {
+  const startStageAudio = async (audioTrack) => {
+    cancelActiveFade();
+    audioToken += 1;
+    const token = audioToken;
+
+    if (!audioTrack?.src) {
       updateTrackBadge("");
-      await stopAllAudio();
+      stageAudio.pause();
+      stageAudio.volume = 0;
+      stageAudio.dataset.trackSrc = "";
       return;
     }
 
-    updateTrackBadge(audioEntry.label);
+    updateTrackBadge(audioTrack.label);
 
-    if (activeAudioSrc === audioEntry.src) {
-      const currentDeck = audioDecks[activeDeckIndex];
-      currentDeck.muted = isMuted;
-      if (currentDeck.paused) {
-        currentDeck.volume = isMuted ? 0 : targetAudioVolume;
-        currentDeck.play().catch(() => {});
-      }
-      return;
-    }
-
-    crossfadeToken += 1;
-    const token = crossfadeToken;
-    const outgoingDeck = audioDecks[activeDeckIndex];
-    const nextDeckIndex = activeDeckIndex === 0 ? 1 : 0;
-    const incomingDeck = audioDecks[nextDeckIndex];
-    activeDeckIndex = nextDeckIndex;
-    activeAudioSrc = audioEntry.src;
-    autoRotateTriggered = false;
-
-    const outgoingStartVol = outgoingDeck.paused ? 0 : outgoingDeck.volume;
-
-    incomingDeck.pause();
-    incomingDeck.src = audioEntry.src;
-    incomingDeck.muted = isMuted;
-    incomingDeck.volume = 0;
-
-    if (incomingDeck.readyState >= 1) {
-      seekPastIntro(incomingDeck);
-    } else {
-      incomingDeck.addEventListener("loadedmetadata", () => seekPastIntro(incomingDeck), { once: true });
-    }
+    stageAudio.pause();
+    stageAudio.dataset.trackSrc = audioTrack.src;
+    stageAudio.src = audioTrack.src;
+    stageAudio.loop = true;
+    stageAudio.muted = isMuted;
+    stageAudio.volume = 0;
 
     try {
-      await incomingDeck.play();
+      await stageAudio.play();
     } catch {
       return;
     }
 
-    if (token !== crossfadeToken) return;
+    if (token !== audioToken || !isStageOpen || slidesView?.hidden) {
+      stageAudio.pause();
+      stageAudio.volume = 0;
+      return;
+    }
 
     const startTs = performance.now();
-    const stepCrossfade = (now) => {
-      if (token !== crossfadeToken) return;
-      const progress = Math.min(1, (now - startTs) / CROSSFADE_DURATION_MS);
-      const smoothIn = Math.sin((progress * Math.PI) / 2);
-      const smoothOut = Math.cos((progress * Math.PI) / 2);
-
-      incomingDeck.volume = isMuted ? 0 : Math.min(1, targetAudioVolume * smoothIn);
-      if (!outgoingDeck.paused) {
-        outgoingDeck.volume = isMuted ? 0 : Math.max(0, outgoingStartVol * smoothOut);
+    const stepFadeIn = (now) => {
+      if (token !== audioToken || !isStageOpen) {
+        activeFadeRafId = 0;
+        return;
       }
-
+      const progress = Math.min(1, (now - startTs) / 340);
+      stageAudio.volume = isMuted ? 0 : targetAudioVolume * progress;
       if (progress < 1) {
-        requestAnimationFrame(stepCrossfade);
+        activeFadeRafId = requestAnimationFrame(stepFadeIn);
       } else {
-        outgoingDeck.pause();
-        outgoingDeck.volume = 0;
+        activeFadeRafId = 0;
       }
     };
 
-    requestAnimationFrame(stepCrossfade);
+    activeFadeRafId = requestAnimationFrame(stepFadeIn);
   };
-
-  function seekPastIntro(deck) {
-    try {
-      if (Number.isFinite(deck.duration) && deck.duration > 12) {
-        deck.currentTime = 1.6;
-      }
-    } catch {
-    }
-  }
-
-  const rotateToNextPoolTrack = () => {
-    if (!activeRecap || !isStageOpen || slidesView?.hidden) return;
-    const pool = activeRecap.previewPool || [];
-    if (!pool.length) return;
-    if (pool.length === 1) {
-      const currentDeck = audioDecks[activeDeckIndex];
-      currentDeck.currentTime = 0;
-      currentDeck.play().catch(() => {});
-      autoRotateTriggered = false;
-      return;
-    }
-    const currentIdx = pool.findIndex((entry) => entry.src === activeAudioSrc);
-    const nextEntry = pool[(currentIdx + 1) % pool.length];
-    if (nextEntry) {
-      crossfadeToAudioEntry(nextEntry);
-    }
-  };
-
-  audioDecks.forEach((deck, deckIdx) => {
-    deck.addEventListener("timeupdate", () => {
-      if (deckIdx !== activeDeckIndex || autoRotateTriggered || !isStageOpen) return;
-      if (Number.isFinite(deck.duration) && deck.duration > 4 && deck.duration - deck.currentTime <= 1.3) {
-        autoRotateTriggered = true;
-        rotateToNextPoolTrack();
-      }
-    });
-    deck.addEventListener("ended", () => {
-      if (deckIdx !== activeDeckIndex || autoRotateTriggered || !isStageOpen) return;
-      autoRotateTriggered = true;
-      rotateToNextPoolTrack();
-    });
-  });
 
   const syncHoverCursorDirection = (clientY) => {
     if (!hoverCursorEl || !hoverIconEl || !activeRecap) return;
@@ -3554,8 +3424,6 @@ function initStageController(username) {
     setMeshTheme(activeSlide.palette);
     slideHostEl.innerHTML = activeSlide.renderHtml(direction);
     viewportEl.scrollTop = 0;
-
-    crossfadeToAudioEntry(activeSlide.audioEntry);
   };
 
   const startPlayback = (recapPayload) => {
@@ -3569,6 +3437,7 @@ function initStageController(username) {
 
     setStagePanel("playing");
     goToSlide(0, "next");
+    startStageAudio(recapPayload.audioTrack);
   };
 
   const showStageOverlay = () => {
@@ -3587,7 +3456,7 @@ function initStageController(username) {
     document.body.classList.remove("is-stage-locked");
     setReportPendingState(false);
 
-    await Promise.all([stopAllAudio(), waitDelay(340)]);
+    await Promise.all([stopStageAudio(), waitDelay(340)]);
     stageOverlay.hidden = true;
     stageOverlay.classList.remove("is-closing");
 
@@ -3608,20 +3477,16 @@ function initStageController(username) {
   const toggleMuteState = () => {
     if (!activeRecap?.hasAudio) return;
     isMuted = !isMuted;
-    audioDecks.forEach((deck, idx) => {
-      deck.muted = isMuted;
-      if (idx === activeDeckIndex && !deck.paused) {
-        deck.volume = isMuted ? 0 : targetAudioVolume;
-      }
-    });
+    stageAudio.muted = isMuted;
+    if (!stageAudio.paused) {
+      stageAudio.volume = isMuted ? 0 : targetAudioVolume;
+    }
     syncMuteButtonIcon();
-    const currentSlide = activeRecap.slides[activeSlideIndex];
-    updateTrackBadge(currentSlide?.audioEntry?.label || "");
+    updateTrackBadge(activeRecap.audioTrack?.label || "");
   };
 
   stagePlayBtn?.addEventListener("click", () => {
     if (!preparedRecap) return;
-    primeDecksFromGesture();
     startPlayback(preparedRecap);
   });
 
@@ -3838,7 +3703,6 @@ function initStageController(username) {
     },
     launchFromResultsButton: async () => {
       if (!currentWrappedData) return;
-      primeDecksFromGesture();
       showStageOverlay();
 
       if (preparedRecap && preparedRecap.record === currentWrappedData) {
@@ -3846,9 +3710,11 @@ function initStageController(username) {
         return;
       }
 
+      unlockAudioForAsyncStart();
+
       setStageLoadingState({
         title: "Preparing presentation",
-        label: "Caching covers & Top 10 previews",
+        label: "Caching covers & soundtrack",
         ratio: 0.5,
       });
 
